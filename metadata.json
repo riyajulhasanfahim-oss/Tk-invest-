@@ -1,0 +1,6 @@
+{
+  "name": "Tk Invest",
+  "description": "Tk Invest - Invest Today, Prosper Tomorrow. Interactive investment plans, wallet, assets portfolio, and referral platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

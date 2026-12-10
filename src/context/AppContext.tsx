@@ -1,0 +1,1247 @@
+import React, { createContext, useContext, useEffect, useState } from 'react';
+import {
+  createUserWithEmailAndPassword,
+  onAuthStateChanged,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile as updateAuthProfile,
+  User,
+} from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
+import { DEFAULT_PLATFORM_SETTINGS, INVESTMENT_PLANS } from '../data/initialData';
+import {
+  ActiveInvestment,
+  AppState,
+  AuthView,
+  BannerItem,
+  DepositRequestItem,
+  InvestmentPlan,
+  NavTab,
+  NotificationItem,
+  PaymentMethod,
+  PlatformSettings,
+  ReferralFriend,
+  SupportMessage,
+  SupportTicket,
+  TransactionItem,
+  UserProfile,
+  WithdrawRequestItem,
+} from '../types';
+
+interface ActionResult {
+  ok: boolean;
+  message: string;
+}
+
+interface RegisterPayload {
+  name: string;
+  email: string;
+  phone: string;
+  password: string;
+  referralCode?: string;
+}
+
+interface DepositPayload {
+  amount: number;
+  method: PaymentMethod;
+  senderAccount: string;
+  transactionId: string;
+  screenshotDataUrl: string;
+  screenshotName: string;
+  note?: string;
+}
+
+interface WithdrawPayload {
+  amount: number;
+  method: PaymentMethod;
+  accountNumber: string;
+  bankName?: string;
+  accountHolderName?: string;
+  branchOrRouting?: string;
+}
+
+interface AppContextValue {
+  state: AppState;
+  activeTab: NavTab;
+  setActiveTab: (tab: NavTab) => void;
+  authView: AuthView;
+  setAuthView: (view: AuthView) => void;
+  toast: { message: string; type: 'success' | 'error' } | null;
+  showToast: (message: string, type?: 'success' | 'error') => void;
+  login: (email: string, password: string) => Promise<ActionResult>;
+  loginWithGoogle: () => Promise<ActionResult>;
+  register: (payload: RegisterPayload) => Promise<ActionResult>;
+  sendPasswordReset: (email: string) => Promise<ActionResult>;
+  resendVerificationEmail: () => Promise<void>;
+  logout: (view?: AuthView) => Promise<void>;
+  submitDepositRequest: (payload: DepositPayload) => Promise<ActionResult>;
+  submitWithdrawRequest: (payload: WithdrawPayload) => Promise<ActionResult>;
+  investInPlan: (planId: string) => Promise<ActionResult>;
+  markNotificationRead: (id: string) => Promise<void>;
+  markAllNotificationsRead: () => Promise<void>;
+  createSupportTicket: (subject: string, category: string, message: string) => Promise<ActionResult>;
+  replyToTicket: (ticketId: string, text: string) => Promise<void>;
+  updateProfile: (updates: Partial<UserProfile>) => Promise<void>;
+}
+
+const EMPTY_PROFILE: UserProfile = {
+  uid: '',
+  name: 'Official Tk invest',
+  memberId: 'TKI2026001',
+  tier: 'Standard Member',
+  role: 'member',
+  verified: false,
+  blocked: false,
+  emailVerified: false,
+  phone: '',
+  email: '',
+  avatar: '/assets/crops/avatar.png',
+  referralCode: 'TKI-OFFICIAL-2026',
+  pinEnabled: true,
+  twoFactorEnabled: false,
+  pushNotifications: true,
+};
+
+const EMPTY_STATE: AppState = {
+  authReady: false,
+  isAuthenticated: false,
+  profile: EMPTY_PROFILE,
+  walletBalance: 0,
+  totalEarnings: 0,
+  referralBonusTotal: 0,
+  plans: INVESTMENT_PLANS,
+  platformSettings: DEFAULT_PLATFORM_SETTINGS,
+  banners: [],
+  depositRequests: [],
+  withdrawRequests: [],
+  activeInvestments: [],
+  transactions: [],
+  notifications: [],
+  referrals: [],
+  tickets: [],
+};
+
+const AppContext = createContext<AppContextValue | undefined>(undefined);
+
+function toMillis(ts: unknown): number {
+  if (ts instanceof Timestamp) return ts.toMillis();
+  if (ts && typeof ts === 'object' && 'seconds' in ts) {
+    return Number((ts as { seconds: number }).seconds) * 1000;
+  }
+  return Date.now();
+}
+
+function formatTs(ts: unknown): string {
+  const d = new Date(toMillis(ts));
+  const datePart = d.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' });
+  const timePart = d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+  return `${datePart} · ${timePart}`;
+}
+
+function formatFutureDate(days: number): string {
+  const d = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+  return d.toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' });
+}
+
+function makeId(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `${prefix}-${Date.now()}-${rand}`;
+}
+
+function generateMemberIdentifiers(name: string) {
+  const suffix = String(Math.floor(1000 + Math.random() * 8999));
+  const memberId = `TKI2026${suffix}`;
+  const cleanFirst = (name.split(' ')[0] || 'USER')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 10) || 'USER';
+  const referralCode = `TKI-${cleanFirst}-${suffix}`;
+  return { memberId, referralCode };
+}
+
+function mapFirebaseAuthError(err: unknown): string {
+  const code = (err as { code?: string })?.code || '';
+  switch (code) {
+    case 'auth/email-already-in-use':
+      return 'An account with this email already exists. Please sign in.';
+    case 'auth/invalid-email':
+      return 'Please enter a valid email address.';
+    case 'auth/weak-password':
+      return 'Password must be at least 6 characters long.';
+    case 'auth/user-not-found':
+    case 'auth/wrong-password':
+    case 'auth/invalid-credential':
+      return 'Invalid email or password. Please check and try again.';
+    case 'auth/too-many-requests':
+      return 'Too many attempts. Please wait a moment and try again.';
+    case 'auth/operation-not-allowed':
+      return 'Email/Password sign-in is not yet enabled in Firebase Console (Authentication → Sign-in method). Enable Email/Password or use Google Sign-In below.';
+    case 'auth/popup-closed-by-user':
+      return 'Google sign-in popup was closed before completing.';
+    default:
+      return err instanceof Error ? err.message : 'Authentication failed. Please try again.';
+  }
+}
+
+async function ensureUserProvisioned(
+  user: User,
+  overrides?: { name?: string; phone?: string; referralCodeInput?: string }
+) {
+  const userRef = doc(db, 'users', user.uid);
+  const existingSnap = await getDoc(userRef);
+  if (existingSnap.exists()) return;
+
+  const displayName = (overrides?.name || user.displayName || 'Tk Invest Member').trim().slice(0, 80);
+  const email = (user.email || 'member@tkinvest.bd').trim().slice(0, 120);
+  const phone = (overrides?.phone || user.phoneNumber || '').trim().slice(0, 32);
+  const { memberId, referralCode } = generateMemberIdentifiers(displayName);
+  const cleanRefCode = overrides?.referralCodeInput?.trim().toUpperCase().slice(0, 40) || '';
+
+  let validReferrer: { ownerUid: string; code: string } | null = null;
+  let configuredBonus = 50;
+  let referralEnabled = true;
+
+  try {
+    const cfgSnap = await getDoc(doc(db, 'platformSettings', 'config'));
+    if (cfgSnap.exists()) {
+      const cfg = cfgSnap.data();
+      if (typeof cfg.referralBonusAmount === 'number') configuredBonus = cfg.referralBonusAmount;
+      if (typeof cfg.referralEnabled === 'boolean') referralEnabled = cfg.referralEnabled;
+    }
+  } catch {
+    // use default bonus
+  }
+
+  if (referralEnabled && cleanRefCode && /^TKI-[A-Z0-9-]+$/.test(cleanRefCode)) {
+    try {
+      const refCodeSnap = await getDoc(doc(db, 'referralCodes', cleanRefCode));
+      if (refCodeSnap.exists()) {
+        const data = refCodeSnap.data() as { ownerUid: string; code: string };
+        if (data.ownerUid && data.ownerUid !== user.uid) {
+          validReferrer = data;
+        }
+      }
+    } catch {
+      // ignore invalid lookup
+    }
+  }
+
+  const safeDisplayName = displayName.length >= 2 ? displayName : 'Tk Invest Member';
+
+  const batch = writeBatch(db);
+  batch.set(userRef, {
+    uid: user.uid,
+    name: safeDisplayName,
+    email,
+    phone,
+    memberId,
+    tier: 'Standard Member',
+    role: 'member',
+    verified: false,
+    blocked: false,
+    avatar: '/assets/crops/avatar.png',
+    referralCode,
+    ...(validReferrer ? { referredByCode: validReferrer.code } : {}),
+    walletBalance: 0,
+    totalEarnings: 0,
+    referralBonusTotal: 0,
+    pinEnabled: true,
+    twoFactorEnabled: false,
+    pushNotifications: true,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  batch.set(doc(db, 'referralCodes', referralCode), {
+    code: referralCode,
+    ownerUid: user.uid,
+    memberId,
+    createdAt: serverTimestamp(),
+  });
+
+  const notifId = makeId('notif');
+  batch.set(doc(db, 'notifications', notifId), {
+    id: notifId,
+    userId: user.uid,
+    title: 'Welcome to Tk Invest',
+    message: `Account ${memberId} created. Submit a deposit request when ready to allocate funds.`,
+    type: 'welcome',
+    read: false,
+    targetTab: 'home',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  if (validReferrer) {
+    batch.set(doc(db, 'referrals', user.uid), {
+      id: user.uid,
+      referrerUid: validReferrer.ownerUid,
+      referredUid: user.uid,
+      referredName: safeDisplayName,
+      referredMemberId: memberId,
+      referralCode: validReferrer.code,
+      bonusAmount: configuredBonus,
+      status: 'Pending',
+      createdAt: serverTimestamp(),
+    });
+  }
+
+  await batch.commit();
+}
+
+export function AppProvider({ children }: { children: React.ReactNode }) {
+  const [state, setState] = useState<AppState>(EMPTY_STATE);
+  const [activeTab, setActiveTab] = useState<NavTab>('home');
+  const [authView, setAuthView] = useState<AuthView>('login');
+  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 3500);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  const showToast = (message: string, type: 'success' | 'error' = 'success') => {
+    setToast({ message, type });
+  };
+
+  // Auth Readiness Gate
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      if (!user) {
+        setFirebaseUser(null);
+        setState({ ...EMPTY_STATE, authReady: true, isAuthenticated: false });
+        return;
+      }
+      try {
+        await ensureUserProvisioned(user);
+      } catch (err) {
+        console.error('User provisioning error:', err);
+      }
+      setFirebaseUser(user);
+      setState((prev) => ({
+        ...prev,
+        authReady: true,
+        isAuthenticated: true,
+        profile: {
+          ...prev.profile,
+          uid: user.uid,
+          email: user.email || prev.profile.email,
+          emailVerified: user.emailVerified,
+        },
+      }));
+    });
+    return unsub;
+  }, []);
+
+  const uid = firebaseUser?.uid || '';
+
+  // Live Firestore Listeners gated on authReady && uid
+  useEffect(() => {
+    if (!state.authReady || !uid) return;
+
+    const unsubs: (() => void)[] = [];
+
+    // 1. User Profile & Wallet Balance
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'users', uid),
+        (snap) => {
+          if (!snap.exists()) return;
+          const d = snap.data();
+          setState((prev) => ({
+            ...prev,
+            profile: {
+              uid: d.uid,
+              name: d.name,
+              memberId: d.memberId,
+              tier: d.tier,
+              role: d.role,
+              verified: Boolean(d.verified),
+              blocked: Boolean(d.blocked),
+              emailVerified: Boolean(firebaseUser?.emailVerified),
+              phone: d.phone || '',
+              email: d.email || '',
+              avatar: d.avatar || '/assets/crops/avatar.png',
+              referralCode: d.referralCode,
+              referredByCode: d.referredByCode,
+              pinEnabled: Boolean(d.pinEnabled),
+              twoFactorEnabled: Boolean(d.twoFactorEnabled),
+              pushNotifications: Boolean(d.pushNotifications),
+            },
+            walletBalance: Number(d.walletBalance || 0),
+            totalEarnings: Number(d.totalEarnings || 0),
+            referralBonusTotal: Number(d.referralBonusTotal || 0),
+          }));
+        },
+        (error) => handleFirestoreError(error, OperationType.GET, `users/${uid}`)
+      )
+    );
+
+    // 1b. Dynamic Investment Plans Catalog
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'investmentPlans'), limit(50)),
+        (snap) => {
+          if (snap.empty) {
+            setState((prev) => ({ ...prev, plans: INVESTMENT_PLANS }));
+            return;
+          }
+          const loaded: InvestmentPlan[] = snap.docs
+            .map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: d.id,
+                title: d.title,
+                investAmount: Number(d.investAmount),
+                estimatedAnnualReturn: d.estimatedAnnualReturn,
+                estimatedPayoutMin: Number(d.estimatedPayoutMin),
+                estimatedPayoutMax: Number(d.estimatedPayoutMax),
+                durationDays: Number(d.durationDays),
+                backingAsset: d.backingAsset,
+                riskLevel: d.riskLevel,
+                managementFeePercent: Number(d.managementFeePercent),
+                lockInTerms: d.lockInTerms,
+                riskDisclosure: d.riskDisclosure,
+                conditions: Array.isArray(d.conditions) ? d.conditions : [],
+                image: d.image,
+                popular: Boolean(d.popular),
+                active: d.active !== false,
+                termsApproved: Boolean(d.termsApproved),
+                description: d.description,
+              } as InvestmentPlan;
+            })
+            .filter((p) => p.active !== false)
+            .sort((a, b) => a.investAmount - b.investAmount);
+          setState((prev) => ({ ...prev, plans: loaded }));
+        },
+        () => {
+          // keep fallback catalog if unreadable
+        }
+      )
+    );
+
+    // 1c. Platform Settings
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'platformSettings', 'config'),
+        (snap) => {
+          if (!snap.exists()) return;
+          const d = snap.data() as PlatformSettings;
+          setState((prev) => ({
+            ...prev,
+            platformSettings: { ...DEFAULT_PLATFORM_SETTINGS, ...d },
+          }));
+        },
+        () => {
+          // keep defaults
+        }
+      )
+    );
+
+    // 1d. Active Banners & Announcements
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'banners'), limit(20)),
+        (snap) => {
+          const items: BannerItem[] = snap.docs
+            .map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: d.id,
+                title: d.title,
+                message: d.message,
+                badge: d.badge,
+                tone: d.tone,
+                active: Boolean(d.active),
+                createdAtMs: toMillis(d.createdAt),
+              };
+            })
+            .filter((b) => b.active)
+            .sort((a, b) => b.createdAtMs - a.createdAtMs);
+          setState((prev) => ({ ...prev, banners: items }));
+        },
+        () => {
+          // ignore
+        }
+      )
+    );
+
+    // 2. Deposit Requests
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'depositRequests'), where('userId', '==', uid), limit(50)),
+        (snap) => {
+          const items: DepositRequestItem[] = snap.docs
+            .map((docSnap) => {
+              const d = docSnap.data();
+              const ms = toMillis(d.createdAt);
+              return {
+                id: d.id,
+                userId: d.userId,
+                paymentMethod: d.paymentMethod,
+                senderAccount: d.senderAccount,
+                transactionId: d.transactionId,
+                amount: Number(d.amount),
+                screenshotDataUrl: d.screenshotDataUrl,
+                screenshotName: d.screenshotName,
+                note: d.note,
+                adminNote: d.adminNote,
+                status: d.status,
+                date: formatTs(d.createdAt),
+                createdAtMs: ms,
+              };
+            })
+            .sort((a, b) => b.createdAtMs - a.createdAtMs);
+          setState((prev) => ({ ...prev, depositRequests: items }));
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, 'depositRequests')
+      )
+    );
+
+    // 3. Withdraw Requests
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'withdrawRequests'), where('userId', '==', uid), limit(50)),
+        (snap) => {
+          const items: WithdrawRequestItem[] = snap.docs
+            .map((docSnap) => {
+              const d = docSnap.data();
+              const ms = toMillis(d.createdAt);
+              return {
+                id: d.id,
+                userId: d.userId,
+                paymentMethod: d.paymentMethod,
+                accountNumber: d.accountNumber,
+                bankName: d.bankName,
+                accountHolderName: d.accountHolderName,
+                branchOrRouting: d.branchOrRouting,
+                payoutReference: d.payoutReference,
+                adminNote: d.adminNote,
+                amount: Number(d.amount),
+                status: d.status,
+                date: formatTs(d.createdAt),
+                createdAtMs: ms,
+              };
+            })
+            .sort((a, b) => b.createdAtMs - a.createdAtMs);
+          setState((prev) => ({ ...prev, withdrawRequests: items }));
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, 'withdrawRequests')
+      )
+    );
+
+    // 4. Investments
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'investments'), where('userId', '==', uid), limit(50)),
+        (snap) => {
+          const items: ActiveInvestment[] = snap.docs
+            .map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: d.id,
+                userId: d.userId,
+                planId: d.planId,
+                planTitle: d.planTitle,
+                investAmount: Number(d.investAmount),
+                estimatedReturnMin: Number(d.estimatedReturnMin),
+                estimatedReturnMax: Number(d.estimatedReturnMax),
+                durationDays: Number(d.durationDays),
+                managementFeePercent: Number(d.managementFeePercent),
+                startDate: d.startDate,
+                maturityDate: d.maturityDate,
+                progressPercent: Number(d.progressPercent),
+                status: d.status,
+                image: d.image,
+                createdAtMs: toMillis(d.createdAt),
+              };
+            })
+            .sort((a, b) => b.createdAtMs - a.createdAtMs);
+          setState((prev) => ({ ...prev, activeInvestments: items }));
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, 'investments')
+      )
+    );
+
+    // 5. Transactions
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'transactions'), where('userId', '==', uid), limit(50)),
+        (snap) => {
+          const items: TransactionItem[] = snap.docs
+            .map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: d.id,
+                reference: d.reference,
+                type: d.type,
+                title: d.title,
+                method: d.method,
+                amount: Number(d.amount),
+                isCredit: Boolean(d.isCredit),
+                date: formatTs(d.createdAt),
+                status: d.status,
+                note: d.note,
+                relatedDocId: d.relatedDocId,
+                createdAtMs: toMillis(d.createdAt),
+              };
+            })
+            .sort((a, b) => b.createdAtMs - a.createdAtMs);
+          setState((prev) => ({ ...prev, transactions: items }));
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, 'transactions')
+      )
+    );
+
+    // 6. Referrals
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'referrals'), where('referrerUid', '==', uid), limit(50)),
+        (snap) => {
+          const items: ReferralFriend[] = snap.docs
+            .map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: d.id,
+                name: d.referredName,
+                memberId: d.referredMemberId,
+                joinedDate: formatTs(d.createdAt).split(' · ')[0],
+                bonusEarned: Number(d.bonusAmount),
+                status: d.status,
+                createdAtMs: toMillis(d.createdAt),
+              };
+            })
+            .sort((a, b) => b.createdAtMs - a.createdAtMs);
+          setState((prev) => ({ ...prev, referrals: items }));
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, 'referrals')
+      )
+    );
+
+    // 7. Notifications
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'notifications'), where('userId', '==', uid), limit(50)),
+        (snap) => {
+          const items: NotificationItem[] = snap.docs
+            .map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: d.id,
+                title: d.title,
+                message: d.message,
+                type: d.type,
+                time: formatTs(d.createdAt),
+                read: Boolean(d.read),
+                targetTab: d.targetTab,
+                createdAtMs: toMillis(d.createdAt),
+              };
+            })
+            .sort((a, b) => b.createdAtMs - a.createdAtMs);
+          setState((prev) => ({ ...prev, notifications: items }));
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, 'notifications')
+      )
+    );
+
+    // 8. Support Tickets + Subcollection Messages
+    const msgUnsubs = new Map<string, () => void>();
+    const ticketMessagesMap = new Map<string, SupportMessage[]>();
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'supportTickets'), where('userId', '==', uid), limit(25)),
+        (snap) => {
+          const baseTickets: SupportTicket[] = snap.docs
+            .map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: d.id,
+                subject: d.subject,
+                category: d.category,
+                status: d.status,
+                createdAt: formatTs(d.createdAt).split(' · ')[0],
+                createdAtMs: toMillis(d.createdAt),
+                messages: ticketMessagesMap.get(d.id) || [],
+              };
+            })
+            .sort((a, b) => b.createdAtMs - a.createdAtMs);
+
+          snap.docs.forEach((docSnap) => {
+            const ticketId = docSnap.id;
+            if (!msgUnsubs.has(ticketId)) {
+              const unsubMsg = onSnapshot(
+                query(collection(db, 'supportTickets', ticketId, 'messages'), limit(50)),
+                (msgSnap) => {
+                  const msgs: SupportMessage[] = msgSnap.docs
+                    .map((mDoc) => {
+                      const m = mDoc.data();
+                      return {
+                        id: m.id,
+                        sender: m.sender,
+                        text: m.text,
+                        time: formatTs(m.createdAt).split(' · ')[1] || 'Now',
+                        createdAtMs: toMillis(m.createdAt),
+                      };
+                    })
+                    .sort((a, b) => a.createdAtMs - b.createdAtMs);
+                  ticketMessagesMap.set(ticketId, msgs);
+                  setState((prev) => ({
+                    ...prev,
+                    tickets: prev.tickets.map((t) => (t.id === ticketId ? { ...t, messages: msgs } : t)),
+                  }));
+                },
+                (error) => handleFirestoreError(error, OperationType.LIST, `supportTickets/${ticketId}/messages`)
+              );
+              msgUnsubs.set(ticketId, unsubMsg);
+            }
+          });
+
+          setState((prev) => ({ ...prev, tickets: baseTickets }));
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, 'supportTickets')
+      )
+    );
+
+    return () => {
+      unsubs.forEach((fn) => fn());
+      msgUnsubs.forEach((fn) => fn());
+    };
+  }, [state.authReady, uid, firebaseUser?.emailVerified]);
+
+  const login = async (email: string, password: string): Promise<ActionResult> => {
+    try {
+      await signInWithEmailAndPassword(auth, email.trim(), password);
+      setActiveTab('home');
+      showToast('Signed in successfully!');
+      return { ok: true, message: 'Signed in.' };
+    } catch (err) {
+      return { ok: false, message: mapFirebaseAuthError(err) };
+    }
+  };
+
+  const loginWithGoogle = async (): Promise<ActionResult> => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+      setActiveTab('home');
+      showToast('Signed in with Google!');
+      return { ok: true, message: 'Signed in with Google.' };
+    } catch (err) {
+      return { ok: false, message: mapFirebaseAuthError(err) };
+    }
+  };
+
+  const register = async ({
+    name,
+    email,
+    phone,
+    password,
+    referralCode,
+  }: RegisterPayload): Promise<ActionResult> => {
+    if (name.trim().length < 2 || !email.trim() || password.length < 6) {
+      return { ok: false, message: 'Enter full name (min 2 chars), email, and password (min 6 chars).' };
+    }
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+      await updateAuthProfile(cred.user, { displayName: name.trim().slice(0, 80) });
+      await ensureUserProvisioned(cred.user, {
+        name: name.trim(),
+        phone: phone.trim(),
+        referralCodeInput: referralCode,
+      });
+      try {
+        await sendEmailVerification(cred.user);
+      } catch {
+        // non-blocking verification email
+      }
+      setActiveTab('home');
+      showToast(`Account created! Welcome, ${name.trim()}.`);
+      return { ok: true, message: 'Account created.' };
+    } catch (err) {
+      return { ok: false, message: mapFirebaseAuthError(err) };
+    }
+  };
+
+  const sendPasswordReset = async (email: string): Promise<ActionResult> => {
+    if (!email.trim()) {
+      return { ok: false, message: 'Please enter your registered email address.' };
+    }
+    try {
+      await sendPasswordResetEmail(auth, email.trim());
+      showToast('Password reset link sent to your email!');
+      return { ok: true, message: 'Reset email sent.' };
+    } catch (err) {
+      return { ok: false, message: mapFirebaseAuthError(err) };
+    }
+  };
+
+  const resendVerificationEmail = async () => {
+    if (!auth.currentUser) return;
+    try {
+      await sendEmailVerification(auth.currentUser);
+      showToast('Verification link sent to your email.');
+    } catch (err) {
+      showToast(mapFirebaseAuthError(err), 'error');
+    }
+  };
+
+  const logout = async (view: AuthView = 'login') => {
+    setAuthView(view);
+    await signOut(auth);
+    showToast('Signed out safely.');
+  };
+
+  const submitDepositRequest = async ({
+    amount,
+    method,
+    senderAccount,
+    transactionId,
+    screenshotDataUrl,
+    screenshotName,
+    note,
+  }: DepositPayload): Promise<ActionResult> => {
+    if (!uid) return { ok: false, message: 'Please sign in first.' };
+    if (state.profile.blocked) {
+      return { ok: false, message: 'Your account is currently blocked by an administrator.' };
+    }
+    const minDep = Math.max(100, state.platformSettings.minDepositAmount || 100);
+    if (!Number.isFinite(amount) || amount < minDep || amount > 500000) {
+      return { ok: false, message: `Deposit amount must be between ৳${minDep.toLocaleString()} and ৳500,000.` };
+    }
+    const cleanSender = senderAccount.trim().slice(0, 64);
+    const cleanTrx = transactionId.trim().toUpperCase().slice(0, 64);
+    if (cleanSender.length < 4 || cleanTrx.length < 4) {
+      return { ok: false, message: 'Enter valid sender account/number and transaction ID (min 4 chars).' };
+    }
+    if (!screenshotDataUrl || screenshotDataUrl.length < 10 || screenshotDataUrl.length > 260000) {
+      return { ok: false, message: 'Please upload a payment screenshot (max ~250KB compressed).' };
+    }
+
+    const reqId = makeId('dep');
+    const txId = makeId('tx');
+    const notifId = makeId('notif');
+    const batch = writeBatch(db);
+
+    batch.set(doc(db, 'depositRequests', reqId), {
+      id: reqId,
+      userId: uid,
+      memberId: state.profile.memberId,
+      userName: state.profile.name.slice(0, 80),
+      paymentMethod: method,
+      senderAccount: cleanSender,
+      transactionId: cleanTrx,
+      amount: Number(amount),
+      screenshotDataUrl,
+      screenshotName: (screenshotName || 'receipt.jpg').slice(0, 120),
+      note: (note || '').trim().slice(0, 240),
+      status: 'Pending',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.set(doc(db, 'transactions', txId), {
+      id: txId,
+      userId: uid,
+      reference: cleanTrx,
+      type: 'deposit',
+      title: `Deposit Request via ${method}`,
+      method: `${method} · ${cleanSender}`.slice(0, 80),
+      amount: Number(amount),
+      isCredit: true,
+      status: 'Pending',
+      note: 'Awaiting server/admin verification before wallet credit',
+      relatedDocId: reqId,
+      createdAt: serverTimestamp(),
+    });
+
+    batch.set(doc(db, 'notifications', notifId), {
+      id: notifId,
+      userId: uid,
+      title: 'Deposit Request Submitted',
+      message: `৳${Number(amount).toLocaleString()} deposit (${cleanTrx}) is Pending verification.`,
+      type: 'deposit',
+      read: false,
+      targetTab: 'transaction',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+      showToast('Deposit request submitted (Pending verification).');
+      return { ok: true, message: 'Deposit request submitted.' };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `depositRequests/${reqId}`);
+    }
+  };
+
+  const submitWithdrawRequest = async ({
+    amount,
+    method,
+    accountNumber,
+    bankName,
+    accountHolderName,
+    branchOrRouting,
+  }: WithdrawPayload): Promise<ActionResult> => {
+    if (!uid) return { ok: false, message: 'Please sign in first.' };
+    if (state.profile.blocked) {
+      return { ok: false, message: 'Your account is currently blocked by an administrator.' };
+    }
+    const minWdr = Math.max(200, state.platformSettings.minWithdrawAmount || 200);
+    if (!Number.isFinite(amount) || amount < minWdr || amount > 500000) {
+      return { ok: false, message: `Withdrawal amount must be between ৳${minWdr.toLocaleString()} and ৳500,000.` };
+    }
+    const cleanAcct = accountNumber.trim().slice(0, 80);
+    if (cleanAcct.length < 4) {
+      return { ok: false, message: 'Enter a valid receiving account number.' };
+    }
+    if (method === 'Bank Transfer' && (!bankName?.trim() || !accountHolderName?.trim())) {
+      return { ok: false, message: 'Please enter bank name and account holder name.' };
+    }
+
+    const pendingWithdrawTotal = state.withdrawRequests
+      .filter((w) => w.status === 'Pending')
+      .reduce((sum, w) => sum + w.amount, 0);
+    const availableForWithdraw = Math.max(0, state.walletBalance - pendingWithdrawTotal);
+
+    if (amount > availableForWithdraw) {
+      return {
+        ok: false,
+        message: `Insufficient available balance (৳${availableForWithdraw.toLocaleString()} available after pending requests).`,
+      };
+    }
+
+    const reqId = makeId('wdr');
+    const txId = makeId('tx');
+    const notifId = makeId('notif');
+    const ref = `TKI-WDR-${Math.floor(10000 + Math.random() * 89999)}`;
+    const batch = writeBatch(db);
+
+    batch.set(doc(db, 'withdrawRequests', reqId), {
+      id: reqId,
+      userId: uid,
+      memberId: state.profile.memberId,
+      userName: state.profile.name.slice(0, 80),
+      paymentMethod: method,
+      accountNumber: cleanAcct,
+      ...(method === 'Bank Transfer'
+        ? {
+            bankName: (bankName || '').trim().slice(0, 80),
+            accountHolderName: (accountHolderName || '').trim().slice(0, 80),
+            branchOrRouting: (branchOrRouting || '').trim().slice(0, 80),
+          }
+        : {}),
+      amount: Number(amount),
+      status: 'Pending',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.set(doc(db, 'transactions', txId), {
+      id: txId,
+      userId: uid,
+      reference: ref,
+      type: 'withdraw',
+      title: `Withdraw Request to ${method}`,
+      method: (
+        method === 'Bank Transfer' && bankName
+          ? `${bankName.trim()} · ${cleanAcct}`
+          : `${method} · ${cleanAcct}`
+      ).slice(0, 80),
+      amount: Number(amount),
+      isCredit: false,
+      status: 'Pending',
+      note: 'Awaiting payout verification',
+      relatedDocId: reqId,
+      createdAt: serverTimestamp(),
+    });
+
+    batch.set(doc(db, 'notifications', notifId), {
+      id: notifId,
+      userId: uid,
+      title: 'Withdraw Request Submitted',
+      message: `৳${Number(amount).toLocaleString()} withdrawal to ${method} (${cleanAcct}) is Pending review.`,
+      type: 'withdraw',
+      read: false,
+      targetTab: 'transaction',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+      showToast('Withdraw request submitted (Pending review).');
+      return { ok: true, message: 'Withdraw request submitted.' };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `withdrawRequests/${reqId}`);
+    }
+  };
+
+  const investInPlan = async (planId: string): Promise<ActionResult> => {
+    if (!uid) return { ok: false, message: 'Please sign in first.' };
+    if (state.profile.blocked) {
+      return { ok: false, message: 'Your account is currently blocked by an administrator.' };
+    }
+    const plan = state.plans.find((p) => p.id === planId);
+    if (!plan) return { ok: false, message: 'Investment plan is unavailable.' };
+    if (state.walletBalance < plan.investAmount) {
+      return {
+        ok: false,
+        message: `Insufficient wallet balance. You need ৳${plan.investAmount.toLocaleString()} (verified balance: ৳${state.walletBalance.toLocaleString()}).`,
+      };
+    }
+
+    const invId = makeId('inv');
+    const txId = makeId('tx');
+    const notifId = makeId('notif');
+    const ref = `TKI-INV-${Math.floor(10000 + Math.random() * 89999)}`;
+    const newBalance = Number((state.walletBalance - plan.investAmount).toFixed(2));
+    const startDate = new Date().toLocaleDateString('en-US', {
+      month: 'short',
+      day: '2-digit',
+      year: 'numeric',
+    });
+    const maturityDate = formatFutureDate(plan.durationDays);
+
+    const batch = writeBatch(db);
+
+    batch.update(doc(db, 'users', uid), {
+      walletBalance: newBalance,
+      lastInvestmentId: invId,
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.set(doc(db, 'investments', invId), {
+      id: invId,
+      userId: uid,
+      planId: plan.id,
+      planTitle: plan.title,
+      investAmount: plan.investAmount,
+      estimatedReturnMin: plan.estimatedPayoutMin,
+      estimatedReturnMax: plan.estimatedPayoutMax,
+      durationDays: plan.durationDays,
+      managementFeePercent: plan.managementFeePercent,
+      termsAccepted: true,
+      startDate,
+      maturityDate,
+      progressPercent: 5,
+      status: 'Active',
+      image: plan.image,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.set(doc(db, 'transactions', txId), {
+      id: txId,
+      userId: uid,
+      reference: ref,
+      type: 'invest',
+      title: plan.title,
+      method: 'Wallet Balance',
+      amount: plan.investAmount,
+      isCredit: false,
+      status: 'Completed',
+      note: `${plan.durationDays}-Day cycle · Est. ${plan.estimatedAnnualReturn} (variable, fee ${plan.managementFeePercent}%)`,
+      relatedDocId: invId,
+      createdAt: serverTimestamp(),
+    });
+
+    batch.set(doc(db, 'notifications', notifId), {
+      id: notifId,
+      userId: uid,
+      title: 'Plan Subscription Confirmed',
+      message: `৳${plan.investAmount.toLocaleString()} allocated to ${plan.title}.`,
+      type: 'investment',
+      read: false,
+      targetTab: 'home',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+      showToast(`Subscribed to ${plan.title} (৳${plan.investAmount.toLocaleString()})!`);
+      return { ok: true, message: 'Investment activated.' };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `investments/${invId}`);
+    }
+  };
+
+  const markNotificationRead = async (id: string) => {
+    if (!uid) return;
+    try {
+      await updateDoc(doc(db, 'notifications', id), {
+        read: true,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `notifications/${id}`);
+    }
+  };
+
+  const markAllNotificationsRead = async () => {
+    if (!uid) return;
+    const unread = state.notifications.filter((n) => !n.read);
+    if (unread.length === 0) return;
+    const batch = writeBatch(db);
+    unread.forEach((n) => {
+      batch.update(doc(db, 'notifications', n.id), {
+        read: true,
+        updatedAt: serverTimestamp(),
+      });
+    });
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, 'notifications');
+    }
+  };
+
+  const createSupportTicket = async (
+    subject: string,
+    category: string,
+    message: string
+  ): Promise<ActionResult> => {
+    if (!uid) return { ok: false, message: 'Please sign in first.' };
+    if (state.profile.blocked) {
+      return { ok: false, message: 'Your account is currently blocked by an administrator.' };
+    }
+    const cleanSubject = subject.trim().slice(0, 120);
+    const cleanMsg = message.trim().slice(0, 1000);
+    if (cleanSubject.length < 3 || cleanMsg.length < 1) {
+      return { ok: false, message: 'Please enter a valid subject (min 3 chars) and message.' };
+    }
+
+    const ticketId = makeId('TCK');
+    const msgId = makeId('msg');
+    const batch = writeBatch(db);
+
+    batch.set(doc(db, 'supportTickets', ticketId), {
+      id: ticketId,
+      userId: uid,
+      memberId: state.profile.memberId,
+      subject: cleanSubject,
+      category: category.slice(0, 60),
+      status: 'Open',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    batch.set(doc(db, 'supportTickets', ticketId, 'messages', msgId), {
+      id: msgId,
+      ticketId,
+      userId: uid,
+      sender: 'user',
+      text: cleanMsg,
+      createdAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+      showToast(`Support ticket ${ticketId} submitted!`);
+      return { ok: true, message: 'Ticket created.' };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `supportTickets/${ticketId}`);
+    }
+  };
+
+  const replyToTicket = async (ticketId: string, text: string) => {
+    if (!uid || !text.trim()) return;
+    const msgId = makeId('msg');
+    const batch = writeBatch(db);
+
+    batch.set(doc(db, 'supportTickets', ticketId, 'messages', msgId), {
+      id: msgId,
+      ticketId,
+      userId: uid,
+      sender: 'user',
+      text: text.trim().slice(0, 1000),
+      createdAt: serverTimestamp(),
+    });
+
+    batch.update(doc(db, 'supportTickets', ticketId), {
+      updatedAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `supportTickets/${ticketId}/messages/${msgId}`);
+    }
+  };
+
+  const updateProfile = async (updates: Partial<UserProfile>) => {
+    if (!uid) return;
+    const allowed: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (typeof updates.name === 'string' && updates.name.trim().length >= 2) {
+      allowed.name = updates.name.trim().slice(0, 80);
+    }
+    if (typeof updates.phone === 'string') {
+      allowed.phone = updates.phone.trim().slice(0, 32);
+    }
+    if (typeof updates.pinEnabled === 'boolean') allowed.pinEnabled = updates.pinEnabled;
+    if (typeof updates.twoFactorEnabled === 'boolean') allowed.twoFactorEnabled = updates.twoFactorEnabled;
+    if (typeof updates.pushNotifications === 'boolean') allowed.pushNotifications = updates.pushNotifications;
+
+    try {
+      await updateDoc(doc(db, 'users', uid), allowed);
+      showToast('Account settings saved to Firebase!');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+    }
+  };
+
+  return (
+    <AppContext.Provider
+      value={{
+        state,
+        activeTab,
+        setActiveTab,
+        authView,
+        setAuthView,
+        toast,
+        showToast,
+        login,
+        loginWithGoogle,
+        register,
+        sendPasswordReset,
+        resendVerificationEmail,
+        logout,
+        submitDepositRequest,
+        submitWithdrawRequest,
+        investInPlan,
+        markNotificationRead,
+        markAllNotificationsRead,
+        createSupportTicket,
+        replyToTicket,
+        updateProfile,
+      }}
+    >
+      {children}
+    </AppContext.Provider>
+  );
+}
+
+export function useApp() {
+  const ctx = useContext(AppContext);
+  if (!ctx) throw new Error('useApp must be used inside AppProvider');
+  return ctx;
+}
