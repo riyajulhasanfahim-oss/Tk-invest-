@@ -6,14 +6,20 @@ import {
   ArrowUpFromLine,
   BarChart3,
   BadgeCheck,
+  Calculator,
   Crown,
   Diamond,
   FileText,
+  Headset,
   Home as HomeIcon,
   Info,
+  Layers,
+  Lock,
   MapPin,
   Megaphone,
   ShieldAlert,
+  ShieldCheck,
+  Sparkles,
   TrendingUp,
   Users,
 } from 'lucide-react';
@@ -21,6 +27,7 @@ import { useApp } from '../context/AppContext';
 import { ASSETS_DATA, INVESTMENT_PLANS } from '../data/initialData';
 import { ActiveModalType } from './ActionModals';
 import { LegalDocumentTab, LegalModal } from './LegalModal';
+import { LiveTradingChart } from './LiveTradingChart';
 
 interface HomeViewProps {
   onOpenModal: (modal: ActiveModalType) => void;
@@ -31,6 +38,12 @@ export function HomeView({ onOpenModal }: HomeViewProps) {
   const [legalTab, setLegalTab] = useState<LegalDocumentTab | null>(null);
   const activePlans = state.plans.length > 0 ? state.plans : INVESTMENT_PLANS;
   const featuredPlans = activePlans.slice(0, 2);
+  const morePlans = activePlans.filter((p) => !featuredPlans.some((f) => f.id === p.id));
+  const [estimatorPlanId, setEstimatorPlanId] = useState<string>(
+    morePlans[0]?.id || activePlans[0]?.id || 'starter-gold'
+  );
+  const selectedEstimatorPlan =
+    activePlans.find((p) => p.id === estimatorPlanId) || activePlans[0];
 
   const maturedCount = state.activeInvestments.filter((i) => i.status === 'Matured').length;
 
@@ -441,6 +454,266 @@ export function HomeView({ onOpenModal }: HomeViewProps) {
             <ArrowRight className="w-3 h-3 sm:w-4 sm:h-4" />
           </button>
         </div>
+      </section>
+
+      {/* 6. Live Market Trading Chart */}
+      <LiveTradingChart />
+
+      {/* 7. More Investment Plans Showcase */}
+      {morePlans.length > 0 && (
+        <section
+          aria-label="More Investment Plans"
+          onClick={() => {
+            if (!state.isAuthenticated) openAuthModal('login');
+          }}
+          className="space-y-2.5 sm:space-y-3"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="relative inline-flex items-center gap-1.5 sm:gap-2.5 pl-2.5 pr-4 py-1.5 sm:pl-3.5 sm:pr-7 sm:py-2 rounded-l-xl sm:rounded-l-2xl rounded-tr-2xl sm:rounded-tr-3xl rounded-br-md bg-gradient-to-r from-[#0B2447] via-[#0369a1] to-[#0284c7] text-white shadow-sm">
+              <Sparkles className="w-4 h-4 sm:w-5 sm:h-5 text-amber-300 shrink-0" />
+              <h2 className="font-display font-bold text-xs sm:text-lg tracking-tight whitespace-nowrap">
+                Explore More Plans ({morePlans.length})
+              </h2>
+            </div>
+
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenModal({ kind: 'allPlans' });
+              }}
+              className="inline-flex items-center gap-1 px-3 py-1.5 sm:px-4 sm:py-2 rounded-full bg-sky-50 hover:bg-sky-100 border border-sky-200 text-[#0B2447] text-[11px] sm:text-sm font-bold shadow-xs transition-all shrink-0 whitespace-nowrap"
+            >
+              <span>Compare All</span>
+              <ArrowRight className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">
+            {morePlans.map((plan) => (
+              <div
+                key={plan.id}
+                className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-white via-[#f7fdf9] to-[#e9f7ff] border border-emerald-200/80 shadow-sm hover:shadow-md transition-all p-2.5 sm:p-3.5 flex flex-col justify-between gap-2"
+              >
+                <div className="flex items-start justify-between gap-1.5">
+                  <div className="min-w-0">
+                    <span className="inline-block px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[9px] sm:text-[10px] font-bold">
+                      {plan.backingAsset} · {plan.durationDays}d
+                    </span>
+                    <p className="font-display font-extrabold text-lg sm:text-xl text-[#0B2447] mt-1 tabular-nums leading-none">
+                      ৳{plan.investAmount.toLocaleString()}
+                    </p>
+                    <p className="font-display font-bold text-[11px] sm:text-xs text-[#0B2447] mt-1 line-clamp-1">
+                      {plan.title}
+                    </p>
+                  </div>
+                  <img
+                    src={plan.image}
+                    alt={plan.title}
+                    className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl object-cover border border-emerald-100 shrink-0"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-1 text-[9.5px] sm:text-[11px]">
+                    <span className="px-2 py-0.5 rounded-full bg-gradient-to-r from-[#16a34a] to-[#059669] text-white font-bold tabular-nums">
+                      Est. {plan.estimatedAnnualReturn}
+                    </span>
+                    <span className="text-slate-500 font-medium truncate">{plan.riskLevel}</span>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenModal({ kind: 'invest', plan });
+                    }}
+                    className="w-full py-1.5 px-2.5 rounded-xl bg-white hover:bg-emerald-600 text-[#0B2447] hover:text-white border border-emerald-500/80 text-[10.5px] sm:text-xs font-display font-bold transition-colors flex items-center justify-center gap-1"
+                  >
+                    <span>Terms &amp; Invest</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* 8. Interactive Maturity Range Estimator */}
+      {selectedEstimatorPlan && (
+        <section
+          aria-label="Plan Return Estimator"
+          onClick={() => {
+            if (!state.isAuthenticated) openAuthModal('login');
+          }}
+          className="rounded-2xl sm:rounded-3xl bg-gradient-to-br from-white via-[#f4fbf8] to-[#eef7ff] border border-emerald-200/80 shadow-sm p-3 sm:p-5 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-br from-[#16a34a] to-[#0284c7] text-white flex items-center justify-center shadow-xs shrink-0">
+                <Calculator className="w-4 h-4 sm:w-5 sm:h-5" />
+              </div>
+              <div>
+                <h2 className="font-display font-extrabold text-xs sm:text-base text-[#0B2447]">
+                  Quick Plan Estimator
+                </h2>
+                <p className="text-[10px] sm:text-xs text-slate-500">
+                  Preview disclosed variable estimates &amp; cycle terms before subscribing
+                </p>
+              </div>
+            </div>
+            <span className="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] sm:text-xs font-bold">
+              {selectedEstimatorPlan.backingAsset} Pool · {selectedEstimatorPlan.durationDays} Days
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {activePlans.map((plan) => (
+              <button
+                key={plan.id}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (!state.isAuthenticated) {
+                    openAuthModal('login');
+                    return;
+                  }
+                  setEstimatorPlanId(plan.id);
+                }}
+                className={`px-2.5 py-1 rounded-full text-[10.5px] sm:text-xs font-display font-bold tabular-nums transition-all ${
+                  selectedEstimatorPlan.id === plan.id
+                    ? 'bg-[#0B2447] text-white shadow-xs'
+                    : 'bg-white border border-slate-200 text-slate-700 hover:border-emerald-400'
+                }`}
+              >
+                ৳{plan.investAmount.toLocaleString()}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className="rounded-xl bg-white border border-slate-200/80 p-2.5">
+              <p className="text-[10px] text-slate-500 font-medium">Allocation Unit</p>
+              <p className="font-display font-extrabold text-sm sm:text-base text-[#0B2447] tabular-nums mt-0.5">
+                ৳{selectedEstimatorPlan.investAmount.toLocaleString()}
+              </p>
+            </div>
+            <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 p-2.5">
+              <p className="text-[10px] text-emerald-800 font-medium">Est. Maturity Range</p>
+              <p className="font-display font-extrabold text-sm sm:text-base text-emerald-700 tabular-nums mt-0.5">
+                ৳{selectedEstimatorPlan.estimatedPayoutMin.toLocaleString()}–৳
+                {selectedEstimatorPlan.estimatedPayoutMax.toLocaleString()}
+              </p>
+            </div>
+            <div className="rounded-xl bg-white border border-slate-200/80 p-2.5">
+              <p className="text-[10px] text-slate-500 font-medium">Custody / Mgmt Fee</p>
+              <p className="font-display font-extrabold text-sm sm:text-base text-[#0B2447] tabular-nums mt-0.5">
+                {selectedEstimatorPlan.managementFeePercent}% p.a.
+              </p>
+            </div>
+            <div className="rounded-xl bg-white border border-slate-200/80 p-2.5">
+              <p className="text-[10px] text-slate-500 font-medium">Risk Profile</p>
+              <p className="font-display font-extrabold text-xs sm:text-sm text-[#0284c7] mt-1 truncate">
+                {selectedEstimatorPlan.riskLevel}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <p className="text-[10px] sm:text-xs text-slate-500">
+              {selectedEstimatorPlan.title} · Estimates vary with asset performance and are not guaranteed.
+            </p>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenModal({ kind: 'invest', plan: selectedEstimatorPlan });
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-gradient-to-r from-[#16a34a] to-[#059669] hover:brightness-105 text-white text-xs font-display font-bold shadow-sm transition-all shrink-0"
+            >
+              <span>Review Terms &amp; Subscribe</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* 9. Security, Asset Custody & Transparency Pillars */}
+      <section
+        aria-label="Tk Invest Security and Custody Highlights"
+        onClick={() => {
+          if (!state.isAuthenticated) openAuthModal('login');
+        }}
+        className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3"
+      >
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            requireAuth(() => setLegalTab('risk'));
+          }}
+          className="text-left rounded-2xl bg-white/95 border border-emerald-100 shadow-xs hover:shadow-md p-3 transition-all"
+        >
+          <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center mb-2">
+            <ShieldCheck className="w-4 h-4" />
+          </div>
+          <p className="font-display font-bold text-xs text-[#0B2447]">Verified Custody</p>
+          <p className="text-[10px] text-slate-500 mt-0.5 leading-relaxed">
+            Escrow-verified deposits &amp; immutable ledger tracking
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenModal({ kind: 'assets', selectedAssetId: 'gold' });
+          }}
+          className="text-left rounded-2xl bg-white/95 border border-emerald-100 shadow-xs hover:shadow-md p-3 transition-all"
+        >
+          <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center mb-2">
+            <Layers className="w-4 h-4" />
+          </div>
+          <p className="font-display font-bold text-xs text-[#0B2447]">Real Asset Pools</p>
+          <p className="text-[10px] text-slate-500 mt-0.5 leading-relaxed">
+            Gold, Silver, Land &amp; Residential Flat allocations
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            requireAuth(() => setLegalTab('terms'));
+          }}
+          className="text-left rounded-2xl bg-white/95 border border-emerald-100 shadow-xs hover:shadow-md p-3 transition-all"
+        >
+          <div className="w-8 h-8 rounded-xl bg-sky-50 text-sky-700 flex items-center justify-center mb-2">
+            <Lock className="w-4 h-4" />
+          </div>
+          <p className="font-display font-bold text-xs text-[#0B2447]">Clear Risk Terms</p>
+          <p className="text-[10px] text-slate-500 mt-0.5 leading-relaxed">
+            Upfront lock-in periods, fees &amp; variable projections
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            requireAuth(() => setActiveTab('support'));
+          }}
+          className="text-left rounded-2xl bg-white/95 border border-emerald-100 shadow-xs hover:shadow-md p-3 transition-all"
+        >
+          <div className="w-8 h-8 rounded-xl bg-purple-50 text-purple-700 flex items-center justify-center mb-2">
+            <Headset className="w-4 h-4" />
+          </div>
+          <p className="font-display font-bold text-xs text-[#0B2447]">Dedicated Support</p>
+          <p className="text-[10px] text-slate-500 mt-0.5 leading-relaxed">
+            Direct helpdesk tickets for deposits &amp; payouts
+          </p>
+        </button>
       </section>
 
       <LegalModal

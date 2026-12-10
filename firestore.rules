@@ -197,12 +197,16 @@ service cloud.firestore {
     }
 
     function isValidDefaultPlanAmount(planId, amount) {
-      return (planId == 'starter-gold' && amount == 500)
+      return (planId == 'quick-silver' && amount == 300)
+        || (planId == 'starter-gold' && amount == 500)
         || (planId == 'villa-growth' && amount == 1000)
         || (planId == 'silver-shield' && amount == 2500)
         || (planId == 'agro-land' && amount == 5000)
         || (planId == 'metro-flat' && amount == 10000)
-        || (planId == 'sovereign-gold' && amount == 25000);
+        || (planId == 'heritage-land' && amount == 15000)
+        || (planId == 'sovereign-gold' && amount == 25000)
+        || (planId == 'premier-flat' && amount == 50000)
+        || (planId == 'royal-bullion' && amount == 100000);
     }
 
     function matchesPlanCatalog(data) {
