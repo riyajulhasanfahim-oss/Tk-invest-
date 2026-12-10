@@ -8,7 +8,7 @@ interface HeaderProps {
 }
 
 export function Header({ onOpenWallet, onOpenMyPlans }: HeaderProps) {
-  const { state, setActiveTab, markNotificationRead, markAllNotificationsRead, logout } = useApp();
+  const { state, setActiveTab, openAuthModal, markNotificationRead, markAllNotificationsRead, logout } = useApp();
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
 
@@ -83,6 +83,10 @@ export function Header({ onOpenWallet, onOpenMyPlans }: HeaderProps) {
             <button
               type="button"
               onClick={() => {
+                if (!state.isAuthenticated) {
+                  openAuthModal('login');
+                  return;
+                }
                 setNotifOpen((prev) => !prev);
                 setProfileOpen(false);
               }}
@@ -157,6 +161,10 @@ export function Header({ onOpenWallet, onOpenMyPlans }: HeaderProps) {
             <button
               type="button"
               onClick={() => {
+                if (!state.isAuthenticated) {
+                  openAuthModal('login');
+                  return;
+                }
                 setProfileOpen((prev) => !prev);
                 setNotifOpen(false);
               }}

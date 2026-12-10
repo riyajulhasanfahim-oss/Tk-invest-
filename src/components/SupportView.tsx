@@ -2,27 +2,30 @@ import React, { useState } from 'react';
 import { ChevronDown, Headset, Loader2, Mail, MessageSquare, Phone, Send } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 
-const FAQS = [
-  {
-    q: 'Are investment returns fixed or guaranteed?',
-    a: 'No. Estimated annual returns (such as 8%–14% p.a.) are historical projections and vary with Gold, Silver, Land, and Rental Flat market conditions. Capital is at risk and full terms are shown before every allocation.',
-  },
-  {
-    q: 'What fees and lock-in terms apply to plans?',
-    a: 'Each pool carries an annual management/custody fee (0.65%–1.25%) and a holding cycle (180–365 days). Early redemption before maturity is permitted with an administrative liquidity fee disclosed on the plan card.',
-  },
-  {
-    q: 'How are deposits and withdrawals verified?',
-    a: 'Deposit requests with transaction ID and payment screenshot, as well as withdrawal requests (min ৳200 via bKash, Nagad, Rocket, or Bank Transfer), are stored as Pending until verified before any wallet adjustment.',
-  },
-  {
-    q: 'How does the referral bonus work?',
-    a: 'Share your referral code from the Referral tab. Once your invited friend registers with your code and passes verification, the ৳50 bonus becomes eligible for crediting to your wallet.',
-  },
-];
-
 export function SupportView() {
   const { state, createSupportTicket, replyToTicket } = useApp();
+  const minWdr = Math.max(200, state.platformSettings.minWithdrawAmount || 200);
+  const refBonus = Number(state.platformSettings.referralBonusAmount ?? 50);
+
+  const faqs = [
+    {
+      q: 'Are investment returns fixed or guaranteed?',
+      a: 'No. Estimated annual returns (such as 8%–14% p.a.) are historical projections and vary with Gold, Silver, Land, and Rental Flat market conditions. Capital is at risk and full terms are shown before every allocation.',
+    },
+    {
+      q: 'What fees and lock-in terms apply to plans?',
+      a: 'Each pool carries an annual management/custody fee (0.65%–1.25%) and a holding cycle (180–365 days). Early redemption before maturity is permitted with an administrative liquidity fee disclosed on the plan card.',
+    },
+    {
+      q: 'How are deposits and withdrawals verified?',
+      a: `Deposit requests with transaction ID and payment screenshot, as well as withdrawal requests (min ৳${minWdr.toLocaleString()} via bKash, Nagad, Rocket, or Bank Transfer), are stored as Pending until verified before any wallet adjustment.`,
+    },
+    {
+      q: 'How does the referral bonus work?',
+      a: `Share your referral code from the Referral tab. Once your invited friend registers with your code and passes verification, the ৳${refBonus.toLocaleString()} bonus becomes eligible for crediting to your wallet.`,
+    },
+  ];
+
   const [subject, setSubject] = useState('');
   const [category, setCategory] = useState('Deposits & Wallet');
   const [message, setMessage] = useState('');
@@ -227,7 +230,7 @@ export function SupportView() {
       <div className="rounded-3xl bg-white/95 border border-emerald-200/80 shadow-sm p-5">
         <h2 className="font-display font-bold text-base text-[#0B2447] mb-3">Frequently Asked Questions</h2>
         <div className="divide-y divide-slate-100">
-          {FAQS.map((faq, idx) => (
+          {faqs.map((faq, idx) => (
             <div key={faq.q} className="py-2.5">
               <button
                 type="button"

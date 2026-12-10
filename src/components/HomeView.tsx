@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { motion } from 'motion/react';
 import {
   ArrowDownToLine,
@@ -20,17 +20,27 @@ import {
 import { useApp } from '../context/AppContext';
 import { ASSETS_DATA, INVESTMENT_PLANS } from '../data/initialData';
 import { ActiveModalType } from './ActionModals';
+import { LegalDocumentTab, LegalModal } from './LegalModal';
 
 interface HomeViewProps {
   onOpenModal: (modal: ActiveModalType) => void;
 }
 
 export function HomeView({ onOpenModal }: HomeViewProps) {
-  const { state, setActiveTab } = useApp();
+  const { state, setActiveTab, openAuthModal } = useApp();
+  const [legalTab, setLegalTab] = useState<LegalDocumentTab | null>(null);
   const activePlans = state.plans.length > 0 ? state.plans : INVESTMENT_PLANS;
   const featuredPlans = activePlans.slice(0, 2);
 
   const maturedCount = state.activeInvestments.filter((i) => i.status === 'Matured').length;
+
+  const requireAuth = (fn: () => void) => {
+    if (!state.isAuthenticated) {
+      openAuthModal('login');
+      return;
+    }
+    fn();
+  };
 
   return (
     <div className="space-y-2.5 sm:space-y-4">
@@ -82,8 +92,11 @@ export function HomeView({ onOpenModal }: HomeViewProps) {
         initial={{ opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+        onClick={() => {
+          if (!state.isAuthenticated) openAuthModal('login');
+        }}
         aria-label="Member profile and wallet summary"
-        className="relative overflow-hidden rounded-2xl sm:rounded-3xl bg-gradient-to-br from-[#eefcf2] via-[#f7fdf9] to-[#e4f8eb] border border-emerald-200/80 shadow-[0_8px_28px_-6px_rgba(16,185,129,0.16)] p-2.5 sm:p-5"
+        className={`relative overflow-hidden rounded-2xl sm:rounded-3xl bg-gradient-to-br from-[#eefcf2] via-[#f7fdf9] to-[#e4f8eb] border border-emerald-200/80 shadow-[0_8px_28px_-6px_rgba(16,185,129,0.16)] p-2.5 sm:p-5 ${!state.isAuthenticated ? 'cursor-pointer' : ''}`}
       >
         {/* Subtle decorative corner leaf flourishes */}
         <svg
@@ -219,7 +232,13 @@ export function HomeView({ onOpenModal }: HomeViewProps) {
       </section>
 
       {/* 3. Our Investment Plans (Transparent variable estimates, terms & risks) */}
-      <section aria-label="Our Investment Plans" className="space-y-2 sm:space-y-3">
+      <section
+        aria-label="Our Investment Plans"
+        onClick={() => {
+          if (!state.isAuthenticated) openAuthModal('login');
+        }}
+        className="space-y-2 sm:space-y-3"
+      >
         <div className="flex items-center justify-between gap-2">
           <div className="relative inline-flex items-center gap-1.5 sm:gap-2.5 pl-2.5 pr-4 py-1.5 sm:pl-3.5 sm:pr-7 sm:py-2 rounded-l-xl sm:rounded-l-2xl rounded-tr-2xl sm:rounded-tr-3xl rounded-br-md bg-gradient-to-r from-[#047857] via-[#10b981] to-[#22c55e] text-white shadow-sm">
             <Diamond className="w-4 h-4 sm:w-5 sm:h-5 text-sky-200 fill-sky-300/80 shrink-0" />
@@ -297,14 +316,30 @@ export function HomeView({ onOpenModal }: HomeViewProps) {
           ))}
         </div>
 
-        <p className="flex items-center gap-1.5 text-[10px] sm:text-xs text-slate-500 px-1">
+        <p className="flex flex-wrap items-center gap-1 text-[10px] sm:text-xs text-slate-500 px-1">
           <Info className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-          <span>Returns are variable market estimates, not guaranteed. Review full terms, custody fees &amp; risks before investing.</span>
+          <span>Returns are variable market estimates, not guaranteed.</span>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              requireAuth(() => setLegalTab('risk'));
+            }}
+            className="font-bold text-emerald-700 hover:underline"
+          >
+            Risk Disclosure &amp; Terms
+          </button>
         </p>
       </section>
 
       {/* 4. Our Assets (4-Column Row on Mobile & Desktop) */}
-      <section aria-label="Our Assets" className="space-y-2 sm:space-y-3">
+      <section
+        aria-label="Our Assets"
+        onClick={() => {
+          if (!state.isAuthenticated) openAuthModal('login');
+        }}
+        className="space-y-2 sm:space-y-3"
+      >
         <div className="flex items-center justify-between gap-2">
           <div className="relative inline-flex items-center gap-1.5 sm:gap-2.5 pl-2.5 pr-4 py-1.5 sm:pl-3.5 sm:pr-7 sm:py-2 rounded-l-xl sm:rounded-l-2xl rounded-tr-2xl sm:rounded-tr-3xl rounded-br-md bg-gradient-to-r from-[#047857] via-[#10b981] to-[#22c55e] text-white shadow-sm">
             <BarChart3 className="w-4 h-4 sm:w-5 sm:h-5 text-amber-300 shrink-0" />
@@ -361,8 +396,13 @@ export function HomeView({ onOpenModal }: HomeViewProps) {
       </section>
 
       {/* 5. Refer & Earn Banner */}
-      <section aria-label="Refer and Earn">
-        <div className="relative overflow-hidden rounded-2xl sm:rounded-3xl bg-gradient-to-r from-[#e3f4fe] via-[#f1fbff] to-[#16a34a] border border-emerald-200/80 shadow-sm p-2.5 sm:p-4 flex items-center justify-between gap-2 sm:gap-3">
+      <section
+        aria-label="Refer and Earn"
+        onClick={() => {
+          if (!state.isAuthenticated) openAuthModal('login');
+        }}
+      >
+        <div className={`relative overflow-hidden rounded-2xl sm:rounded-3xl bg-gradient-to-r from-[#e3f4fe] via-[#f1fbff] to-[#16a34a] border border-emerald-200/80 shadow-sm p-2.5 sm:p-4 flex items-center justify-between gap-2 sm:gap-3 ${!state.isAuthenticated ? 'cursor-pointer' : ''}`}>
           <div
             className="absolute right-0 top-0 bottom-0 w-1/3 bg-gradient-to-l from-[#15803d] via-[#16a34a] to-transparent pointer-events-none"
             aria-hidden="true"
@@ -390,7 +430,10 @@ export function HomeView({ onOpenModal }: HomeViewProps) {
 
           <button
             type="button"
-            onClick={() => setActiveTab('referral')}
+            onClick={(e) => {
+              e.stopPropagation();
+              requireAuth(() => setActiveTab('referral'));
+            }}
             className="relative z-10 inline-flex items-center justify-center gap-1 sm:gap-2 px-3 py-2 sm:px-5 sm:py-2.5 rounded-full bg-gradient-to-r from-[#ecfccb] via-[#bef264] to-[#fde047] hover:brightness-95 border border-lime-500 text-[#0B2447] font-display font-bold text-[11px] sm:text-sm shadow-md active:scale-95 transition-all shrink-0 whitespace-nowrap"
           >
             <Users className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
@@ -399,6 +442,12 @@ export function HomeView({ onOpenModal }: HomeViewProps) {
           </button>
         </div>
       </section>
+
+      <LegalModal
+        open={legalTab !== null}
+        initialTab={legalTab || 'risk'}
+        onClose={() => setLegalTab(null)}
+      />
     </div>
   );
 }

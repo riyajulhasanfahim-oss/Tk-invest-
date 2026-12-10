@@ -30,7 +30,13 @@ service cloud.firestore {
     function isAdmin() {
       return isSignedIn() && (
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        (request.auth.token.email == 'frofficialbd1@gmail.com' && request.auth.token.email_verified == true)
+        (
+          request.auth.token.email_verified == true &&
+          (
+            request.auth.token.email == 'frofficialbd1@gmail.com' ||
+            request.auth.token.email == 'support.rjworld@gmail.com'
+          )
+        )
       );
     }
 
@@ -112,6 +118,18 @@ service cloud.firestore {
         && data.status in ['Pending', 'Approved', 'Rejected']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidDepositTrxLock(data) {
+      return data.keys().hasAll(['id', 'requestId', 'userId', 'paymentMethod', 'transactionId', 'createdAt'])
+        && data.keys().hasOnly(['id', 'requestId', 'userId', 'paymentMethod', 'transactionId', 'createdAt'])
+        && isValidId(data.id)
+        && data.id.size() >= 4 && data.id.size() <= 96
+        && isValidId(data.requestId)
+        && isValidId(data.userId)
+        && data.paymentMethod in ['bKash', 'Nagad', 'Rocket', 'Bank Transfer']
+        && data.transactionId is string && data.transactionId.size() >= 4 && data.transactionId.size() <= 64
+        && data.createdAt is timestamp;
     }
 
     function isValidWithdrawRequest(data) {
@@ -492,6 +510,24 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'reviewedBy', 'updatedAt']);
       allow delete: if false;
+    }
+
+    // Unique Deposit Transaction ID Locks (Prevents duplicate TrxID claims across all accounts)
+    match /depositTrxLocks/{trxKey} {
+      allow get: if isValidId(trxKey) && isSignedIn();
+      allow list: if false;
+      allow create: if isValidId(trxKey)
+        && isSignedIn()
+        && isNotBlocked(request.auth.uid)
+        && isValidDepositTrxLock(incoming())
+        && incoming().id == trxKey
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/depositRequests/$(incoming().requestId))
+        && getAfter(/databases/$(database)/documents/depositRequests/$(incoming().requestId)).data.userId == request.auth.uid
+        && getAfter(/databases/$(database)/documents/depositRequests/$(incoming().requestId)).data.transactionId == incoming().transactionId;
+      allow update: if false;
+      allow delete: if isValidId(trxKey) && isAdmin();
     }
 
     // Withdraw Requests (Users create Pending only if walletBalance >= amount; Admin processes)

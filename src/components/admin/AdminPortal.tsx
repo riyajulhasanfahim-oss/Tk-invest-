@@ -311,7 +311,10 @@ export function AdminPortal({ onExitAdmin }: AdminPortalProps) {
           </button>
           <button
             type="button"
-            onClick={adminLogout}
+            onClick={async () => {
+              await adminLogout();
+              onExitAdmin();
+            }}
             className="w-full py-2 px-3 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-semibold flex items-center justify-center gap-1.5"
           >
             <LogOut className="w-3.5 h-3.5" />

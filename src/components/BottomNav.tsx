@@ -12,7 +12,7 @@ const NAV_ITEMS: { id: NavTab; label: string; icon: React.ComponentType<{ classN
 ];
 
 export function BottomNav() {
-  const { activeTab, setActiveTab } = useApp();
+  const { state, activeTab, setActiveTab, openAuthModal } = useApp();
 
   return (
     <nav
@@ -28,6 +28,10 @@ export function BottomNav() {
               key={item.id}
               type="button"
               onClick={() => {
+                if (!state.isAuthenticated) {
+                  openAuthModal('login');
+                  return;
+                }
                 setActiveTab(item.id);
                 window.scrollTo({ top: 0, behavior: 'smooth' });
               }}

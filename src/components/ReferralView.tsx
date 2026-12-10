@@ -11,6 +11,8 @@ export function ReferralView() {
       ? `${window.location.origin}/?ref=${state.profile.referralCode}`
       : `https://tkinvest.bd/?ref=${state.profile.referralCode}`;
 
+  const bonusAmount = Number(state.platformSettings.referralBonusAmount ?? 50);
+  const referralEnabled = state.platformSettings.referralEnabled !== false;
   const pendingBonusCount = state.referrals.filter((r) => r.status !== 'Credited').length;
 
   const handleCopy = (text: string, isCode?: boolean) => {
@@ -36,7 +38,16 @@ export function ReferralView() {
             <div>
               <h1 className="font-display font-extrabold text-2xl text-[#064e3b]">Refer &amp; Earn</h1>
               <p className="text-xs sm:text-sm text-slate-700 mt-1 max-w-md leading-relaxed">
-                Invite friends to Tk Invest and earn a <strong className="text-emerald-700">৳50 reward</strong> once your referred friend completes verification and opens an active allocation.
+                {referralEnabled ? (
+                  <>
+                    Invite friends to Tk Invest and earn a{' '}
+                    <strong className="text-emerald-700">৳{bonusAmount.toLocaleString()} reward</strong> once your referred friend completes verification and opens an active allocation.
+                  </>
+                ) : (
+                  <span className="text-amber-800 font-semibold">
+                    The referral bonus program is currently paused by administration. Existing credited rewards remain in your wallet.
+                  </span>
+                )}
               </p>
             </div>
           </div>
@@ -123,7 +134,9 @@ export function ReferralView() {
               <span className="w-5 h-5 rounded-full bg-emerald-100 text-emerald-800 font-bold text-[11px] flex items-center justify-center shrink-0 mt-0.5">
                 3
               </span>
-              <span>Once verified and approved by the system, a ৳50 bonus is credited directly to your wallet.</span>
+              <span>
+                Once verified and approved by the system, a ৳{bonusAmount.toLocaleString()} bonus is credited directly to your wallet.
+              </span>
             </li>
           </ol>
         </div>

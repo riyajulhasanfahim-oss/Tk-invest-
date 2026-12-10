@@ -92,10 +92,10 @@ export interface AssetInfo {
   name: string;
   image: string;
   allocationPercent: number;
-  reserveValueBdt: number;
   historicalAnnualRange: string;
   riskProfile: RiskLevel;
-  custodian: string;
+  valuationBasis: string;
+  liquidityProfile: string;
   summary: string;
   highlights: string[];
   riskNote: string;

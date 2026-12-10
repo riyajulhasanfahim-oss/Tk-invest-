@@ -1,23 +1,28 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   BadgeCheck,
   Bell,
   CheckCircle2,
+  FileText,
   Lock,
   LogOut,
   MailCheck,
   Save,
+  Scale,
   Shield,
   User,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { LegalDocumentTab, LegalModal } from './LegalModal';
 
 export function SettingsView() {
   const { state, updateProfile, resendVerificationEmail, logout } = useApp();
   const [name, setName] = useState(state.profile.name);
   const [phone, setPhone] = useState(state.profile.phone);
   const [saving, setSaving] = useState(false);
+  const [legalTab, setLegalTab] = useState<LegalDocumentTab | null>(null);
 
   useEffect(() => {
     setName(state.profile.name);
@@ -238,6 +243,57 @@ export function SettingsView() {
           </div>
         </div>
       </div>
+
+      {/* Legal, Risk Disclosures & Policies */}
+      <div className="rounded-3xl bg-white/95 border border-emerald-200/80 shadow-sm p-5 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Scale className="w-4 h-4 text-emerald-600" />
+            <h2 className="font-display font-bold text-base text-[#0B2447]">Legal, Risk &amp; Policies</h2>
+          </div>
+          <span className="text-[11px] font-semibold text-slate-500">Capital at risk</span>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <button
+            type="button"
+            onClick={() => setLegalTab('risk')}
+            className="flex items-center gap-2 px-3 py-2.5 rounded-2xl bg-amber-50 hover:bg-amber-100/80 border border-amber-200/80 text-xs font-bold text-amber-950 transition-colors text-left"
+          >
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>Risk Disclosure</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setLegalTab('investment')}
+            className="flex items-center gap-2 px-3 py-2.5 rounded-2xl bg-emerald-50 hover:bg-emerald-100/80 border border-emerald-200/80 text-xs font-bold text-emerald-950 transition-colors text-left"
+          >
+            <Scale className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>Investment Terms</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setLegalTab('terms')}
+            className="flex items-center gap-2 px-3 py-2.5 rounded-2xl bg-sky-50 hover:bg-sky-100/80 border border-sky-200/80 text-xs font-bold text-sky-950 transition-colors text-left"
+          >
+            <FileText className="w-4 h-4 text-sky-600 shrink-0" />
+            <span>Terms of Service</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setLegalTab('privacy')}
+            className="flex items-center gap-2 px-3 py-2.5 rounded-2xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-xs font-bold text-[#0B2447] transition-colors text-left"
+          >
+            <Lock className="w-4 h-4 text-slate-600 shrink-0" />
+            <span>Privacy Policy</span>
+          </button>
+        </div>
+      </div>
+
+      <LegalModal
+        open={legalTab !== null}
+        initialTab={legalTab || 'risk'}
+        onClose={() => setLegalTab(null)}
+      />
     </div>
   );
 }

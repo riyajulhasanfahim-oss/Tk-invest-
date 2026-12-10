@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
@@ -14,9 +14,12 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
+  getDocs,
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   Timestamp,
   updateDoc,
@@ -47,6 +50,7 @@ import {
 interface ActionResult {
   ok: boolean;
   message: string;
+  isAdmin?: boolean;
 }
 
 interface RegisterPayload {
@@ -82,6 +86,9 @@ interface AppContextValue {
   setActiveTab: (tab: NavTab) => void;
   authView: AuthView;
   setAuthView: (view: AuthView) => void;
+  authModalOpen: boolean;
+  openAuthModal: (view?: AuthView) => void;
+  closeAuthModal: () => void;
   toast: { message: string; type: 'success' | 'error' } | null;
   showToast: (message: string, type?: 'success' | 'error') => void;
   login: (email: string, password: string) => Promise<ActionResult>;
@@ -199,6 +206,32 @@ function mapFirebaseAuthError(err: unknown): string {
   }
 }
 
+function mapFirestoreActionError(err: unknown, fallback: string): string {
+  const code = (err as { code?: string })?.code || '';
+  if (code === 'permission-denied') {
+    return 'Permission denied by security rules. Please verify your details or check if this transaction ID was already submitted.';
+  }
+  if (code === 'unavailable' || code === 'deadline-exceeded') {
+    return 'Network timeout while reaching Firebase. Please check your connection and try again.';
+  }
+  if (err instanceof Error && err.message) {
+    return err.message;
+  }
+  return fallback;
+}
+
+function logMutationDiagnostic(err: unknown, operationType: OperationType, path: string) {
+  console.error(
+    'Firestore Mutation Error:',
+    JSON.stringify({
+      error: err instanceof Error ? err.message : String(err),
+      operationType,
+      path,
+      userId: auth.currentUser?.uid || null,
+    })
+  );
+}
+
 async function ensureUserProvisioned(
   user: User,
   overrides?: { name?: string; phone?: string; referralCodeInput?: string }
@@ -309,8 +342,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<AppState>(EMPTY_STATE);
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [authView, setAuthView] = useState<AuthView>('login');
+  const [authModalOpen, setAuthModalOpen] = useState(false);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+
+  const openAuthModal = (view: AuthView = 'login') => {
+    setAuthView(view);
+    setAuthModalOpen(true);
+  };
+
+  const closeAuthModal = () => {
+    setAuthModalOpen(false);
+  };
+  const inFlightRef = useRef({
+    deposit: false,
+    withdraw: false,
+    invest: false,
+    ticket: false,
+  });
 
   useEffect(() => {
     if (!toast) return;
@@ -727,12 +776,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, [state.authReady, uid, firebaseUser?.emailVerified]);
 
+  const checkIsAdminUser = async (user: User): Promise<boolean> => {
+    try {
+      await getDocFromServer(doc(db, 'admins', user.uid));
+      return true;
+    } catch {
+      const normalized = (user.email || '').trim().toLowerCase();
+      return normalized === 'support.rjworld@gmail.com' || normalized === 'frofficialbd1@gmail.com';
+    }
+  };
+
   const login = async (email: string, password: string): Promise<ActionResult> => {
     try {
-      await signInWithEmailAndPassword(auth, email.trim(), password);
+      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+      const isAdmin = await checkIsAdminUser(cred.user);
+      setAuthModalOpen(false);
       setActiveTab('home');
-      showToast('Signed in successfully!');
-      return { ok: true, message: 'Signed in.' };
+      if (!isAdmin) {
+        showToast('Signed in successfully!');
+      }
+      return { ok: true, message: 'Signed in.', isAdmin };
     } catch (err) {
       return { ok: false, message: mapFirebaseAuthError(err) };
     }
@@ -740,10 +803,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const loginWithGoogle = async (): Promise<ActionResult> => {
     try {
-      await signInWithPopup(auth, googleProvider);
+      const cred = await signInWithPopup(auth, googleProvider);
+      const isAdmin = await checkIsAdminUser(cred.user);
+      setAuthModalOpen(false);
       setActiveTab('home');
-      showToast('Signed in with Google!');
-      return { ok: true, message: 'Signed in with Google.' };
+      if (!isAdmin) {
+        showToast('Signed in with Google!');
+      }
+      return { ok: true, message: 'Signed in with Google.', isAdmin };
     } catch (err) {
       return { ok: false, message: mapFirebaseAuthError(err) };
     }
@@ -772,6 +839,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       } catch {
         // non-blocking verification email
       }
+      setAuthModalOpen(false);
       setActiveTab('home');
       showToast(`Account created! Welcome, ${name.trim()}.`);
       return { ok: true, message: 'Account created.' };
@@ -805,6 +873,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const logout = async (view: AuthView = 'login') => {
     setAuthView(view);
+    setAuthModalOpen(false);
+    setActiveTab('home');
     await signOut(auth);
     showToast('Signed out safely.');
   };
@@ -822,6 +892,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (state.profile.blocked) {
       return { ok: false, message: 'Your account is currently blocked by an administrator.' };
     }
+    if (inFlightRef.current.deposit) {
+      return { ok: false, message: 'Deposit submission is already in progress. Please wait.' };
+    }
+
     const minDep = Math.max(100, state.platformSettings.minDepositAmount || 100);
     if (!Number.isFinite(amount) || amount < minDep || amount > 500000) {
       return { ok: false, message: `Deposit amount must be between ৳${minDep.toLocaleString()} and ৳500,000.` };
@@ -831,65 +905,111 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (cleanSender.length < 4 || cleanTrx.length < 4) {
       return { ok: false, message: 'Enter valid sender account/number and transaction ID (min 4 chars).' };
     }
+    const methodSlug = method.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+    const cleanTrxAlnum = cleanTrx.replace(/[^A-Z0-9_-]/g, '');
+    if (cleanTrxAlnum.length < 4) {
+      return { ok: false, message: 'Transaction ID must include at least 4 letters or numbers.' };
+    }
+    const trxLockId = `${methodSlug}_${cleanTrxAlnum}`.slice(0, 96);
+
     if (!screenshotDataUrl || screenshotDataUrl.length < 10 || screenshotDataUrl.length > 260000) {
       return { ok: false, message: 'Please upload a payment screenshot (max ~250KB compressed).' };
     }
 
+    const duplicateLocal = state.depositRequests.some(
+      (d) =>
+        d.status !== 'Rejected' &&
+        d.paymentMethod === method &&
+        d.transactionId.trim().toUpperCase() === cleanTrx
+    );
+    if (duplicateLocal) {
+      return { ok: false, message: `Transaction ID ${cleanTrx} for ${method} has already been submitted.` };
+    }
+
+    inFlightRef.current.deposit = true;
     const reqId = makeId('dep');
     const txId = makeId('tx');
     const notifId = makeId('notif');
-    const batch = writeBatch(db);
-
-    batch.set(doc(db, 'depositRequests', reqId), {
-      id: reqId,
-      userId: uid,
-      memberId: state.profile.memberId,
-      userName: state.profile.name.slice(0, 80),
-      paymentMethod: method,
-      senderAccount: cleanSender,
-      transactionId: cleanTrx,
-      amount: Number(amount),
-      screenshotDataUrl,
-      screenshotName: (screenshotName || 'receipt.jpg').slice(0, 120),
-      note: (note || '').trim().slice(0, 240),
-      status: 'Pending',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    batch.set(doc(db, 'transactions', txId), {
-      id: txId,
-      userId: uid,
-      reference: cleanTrx,
-      type: 'deposit',
-      title: `Deposit Request via ${method}`,
-      method: `${method} · ${cleanSender}`.slice(0, 80),
-      amount: Number(amount),
-      isCredit: true,
-      status: 'Pending',
-      note: 'Awaiting server/admin verification before wallet credit',
-      relatedDocId: reqId,
-      createdAt: serverTimestamp(),
-    });
-
-    batch.set(doc(db, 'notifications', notifId), {
-      id: notifId,
-      userId: uid,
-      title: 'Deposit Request Submitted',
-      message: `৳${Number(amount).toLocaleString()} deposit (${cleanTrx}) is Pending verification.`,
-      type: 'deposit',
-      read: false,
-      targetTab: 'transaction',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
 
     try {
+      const existingLock = await getDocFromServer(doc(db, 'depositTrxLocks', trxLockId));
+      if (existingLock.exists()) {
+        return {
+          ok: false,
+          message: `Transaction ID ${cleanTrx} (${method}) has already been used. Duplicate submissions are blocked.`,
+        };
+      }
+
+      const batch = writeBatch(db);
+
+      batch.set(doc(db, 'depositRequests', reqId), {
+        id: reqId,
+        userId: uid,
+        memberId: state.profile.memberId,
+        userName: state.profile.name.slice(0, 80),
+        paymentMethod: method,
+        senderAccount: cleanSender,
+        transactionId: cleanTrx,
+        amount: Number(amount),
+        screenshotDataUrl,
+        screenshotName: (screenshotName || 'receipt.jpg').slice(0, 120),
+        note: (note || '').trim().slice(0, 240),
+        status: 'Pending',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      batch.set(doc(db, 'depositTrxLocks', trxLockId), {
+        id: trxLockId,
+        requestId: reqId,
+        userId: uid,
+        paymentMethod: method,
+        transactionId: cleanTrx,
+        createdAt: serverTimestamp(),
+      });
+
+      batch.set(doc(db, 'transactions', txId), {
+        id: txId,
+        userId: uid,
+        reference: cleanTrx,
+        type: 'deposit',
+        title: `Deposit Request via ${method}`,
+        method: `${method} · ${cleanSender}`.slice(0, 80),
+        amount: Number(amount),
+        isCredit: true,
+        status: 'Pending',
+        note: 'Awaiting server/admin verification before wallet credit',
+        relatedDocId: reqId,
+        createdAt: serverTimestamp(),
+      });
+
+      batch.set(doc(db, 'notifications', notifId), {
+        id: notifId,
+        userId: uid,
+        title: 'Deposit Request Submitted',
+        message: `৳${Number(amount).toLocaleString()} deposit (${cleanTrx}) is Pending verification.`,
+        type: 'deposit',
+        read: false,
+        targetTab: 'transaction',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
       await batch.commit();
       showToast('Deposit request submitted (Pending verification).');
       return { ok: true, message: 'Deposit request submitted.' };
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `depositRequests/${reqId}`);
+      logMutationDiagnostic(err, OperationType.WRITE, `depositRequests/${reqId}`);
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'permission-denied') {
+        return {
+          ok: false,
+          message: `This Transaction ID (${cleanTrx}) may already be registered or your account is restricted.`,
+        };
+      }
+      return { ok: false, message: mapFirestoreActionError(err, 'Failed to submit deposit request.') };
+    } finally {
+      inFlightRef.current.deposit = false;
     }
   };
 
@@ -905,6 +1025,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (state.profile.blocked) {
       return { ok: false, message: 'Your account is currently blocked by an administrator.' };
     }
+    if (inFlightRef.current.withdraw) {
+      return { ok: false, message: 'Withdrawal request is already being processed. Please wait.' };
+    }
+
     const minWdr = Math.max(200, state.platformSettings.minWithdrawAmount || 200);
     if (!Number.isFinite(amount) || amount < minWdr || amount > 500000) {
       return { ok: false, message: `Withdrawal amount must be between ৳${minWdr.toLocaleString()} and ৳500,000.` };
@@ -917,81 +1041,100 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, message: 'Please enter bank name and account holder name.' };
     }
 
-    const pendingWithdrawTotal = state.withdrawRequests
-      .filter((w) => w.status === 'Pending')
-      .reduce((sum, w) => sum + w.amount, 0);
-    const availableForWithdraw = Math.max(0, state.walletBalance - pendingWithdrawTotal);
-
-    if (amount > availableForWithdraw) {
-      return {
-        ok: false,
-        message: `Insufficient available balance (৳${availableForWithdraw.toLocaleString()} available after pending requests).`,
-      };
-    }
-
+    inFlightRef.current.withdraw = true;
     const reqId = makeId('wdr');
     const txId = makeId('tx');
     const notifId = makeId('notif');
     const ref = `TKI-WDR-${Math.floor(10000 + Math.random() * 89999)}`;
-    const batch = writeBatch(db);
-
-    batch.set(doc(db, 'withdrawRequests', reqId), {
-      id: reqId,
-      userId: uid,
-      memberId: state.profile.memberId,
-      userName: state.profile.name.slice(0, 80),
-      paymentMethod: method,
-      accountNumber: cleanAcct,
-      ...(method === 'Bank Transfer'
-        ? {
-            bankName: (bankName || '').trim().slice(0, 80),
-            accountHolderName: (accountHolderName || '').trim().slice(0, 80),
-            branchOrRouting: (branchOrRouting || '').trim().slice(0, 80),
-          }
-        : {}),
-      amount: Number(amount),
-      status: 'Pending',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    batch.set(doc(db, 'transactions', txId), {
-      id: txId,
-      userId: uid,
-      reference: ref,
-      type: 'withdraw',
-      title: `Withdraw Request to ${method}`,
-      method: (
-        method === 'Bank Transfer' && bankName
-          ? `${bankName.trim()} · ${cleanAcct}`
-          : `${method} · ${cleanAcct}`
-      ).slice(0, 80),
-      amount: Number(amount),
-      isCredit: false,
-      status: 'Pending',
-      note: 'Awaiting payout verification',
-      relatedDocId: reqId,
-      createdAt: serverTimestamp(),
-    });
-
-    batch.set(doc(db, 'notifications', notifId), {
-      id: notifId,
-      userId: uid,
-      title: 'Withdraw Request Submitted',
-      message: `৳${Number(amount).toLocaleString()} withdrawal to ${method} (${cleanAcct}) is Pending review.`,
-      type: 'withdraw',
-      read: false,
-      targetTab: 'transaction',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
 
     try {
+      const [userSnap, wdrSnap] = await Promise.all([
+        getDocFromServer(doc(db, 'users', uid)),
+        getDocs(query(collection(db, 'withdrawRequests'), where('userId', '==', uid), limit(50))),
+      ]);
+
+      if (!userSnap.exists()) {
+        return { ok: false, message: 'Account profile not found.' };
+      }
+      const userData = userSnap.data();
+      if (userData.blocked) {
+        return { ok: false, message: 'Your account is currently blocked by an administrator.' };
+      }
+      const freshBalance = Number(userData.walletBalance || 0);
+      const serverPendingTotal = wdrSnap.docs
+        .map((d) => d.data())
+        .filter((w) => w.status === 'Pending')
+        .reduce((sum, w) => sum + Number(w.amount || 0), 0);
+      const availableForWithdraw = Math.max(0, Number((freshBalance - serverPendingTotal).toFixed(2)));
+
+      if (amount > availableForWithdraw) {
+        return {
+          ok: false,
+          message: `Insufficient available balance (৳${availableForWithdraw.toLocaleString()} available after pending requests).`,
+        };
+      }
+
+      const batch = writeBatch(db);
+
+      batch.set(doc(db, 'withdrawRequests', reqId), {
+        id: reqId,
+        userId: uid,
+        memberId: String(userData.memberId || state.profile.memberId),
+        userName: String(userData.name || state.profile.name).slice(0, 80),
+        paymentMethod: method,
+        accountNumber: cleanAcct,
+        ...(method === 'Bank Transfer'
+          ? {
+              bankName: (bankName || '').trim().slice(0, 80),
+              accountHolderName: (accountHolderName || '').trim().slice(0, 80),
+              branchOrRouting: (branchOrRouting || '').trim().slice(0, 80),
+            }
+          : {}),
+        amount: Number(amount),
+        status: 'Pending',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      batch.set(doc(db, 'transactions', txId), {
+        id: txId,
+        userId: uid,
+        reference: ref,
+        type: 'withdraw',
+        title: `Withdraw Request to ${method}`,
+        method: (
+          method === 'Bank Transfer' && bankName
+            ? `${bankName.trim()} · ${cleanAcct}`
+            : `${method} · ${cleanAcct}`
+        ).slice(0, 80),
+        amount: Number(amount),
+        isCredit: false,
+        status: 'Pending',
+        note: 'Awaiting payout verification',
+        relatedDocId: reqId,
+        createdAt: serverTimestamp(),
+      });
+
+      batch.set(doc(db, 'notifications', notifId), {
+        id: notifId,
+        userId: uid,
+        title: 'Withdraw Request Submitted',
+        message: `৳${Number(amount).toLocaleString()} withdrawal to ${method} (${cleanAcct}) is Pending review.`,
+        type: 'withdraw',
+        read: false,
+        targetTab: 'transaction',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
       await batch.commit();
       showToast('Withdraw request submitted (Pending review).');
       return { ok: true, message: 'Withdraw request submitted.' };
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `withdrawRequests/${reqId}`);
+      logMutationDiagnostic(err, OperationType.WRITE, `withdrawRequests/${reqId}`);
+      return { ok: false, message: mapFirestoreActionError(err, 'Failed to submit withdrawal request.') };
+    } finally {
+      inFlightRef.current.withdraw = false;
     }
   };
 
@@ -1000,88 +1143,131 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (state.profile.blocked) {
       return { ok: false, message: 'Your account is currently blocked by an administrator.' };
     }
-    const plan = state.plans.find((p) => p.id === planId);
-    if (!plan) return { ok: false, message: 'Investment plan is unavailable.' };
-    if (state.walletBalance < plan.investAmount) {
-      return {
-        ok: false,
-        message: `Insufficient wallet balance. You need ৳${plan.investAmount.toLocaleString()} (verified balance: ৳${state.walletBalance.toLocaleString()}).`,
-      };
+    if (inFlightRef.current.invest) {
+      return { ok: false, message: 'Plan subscription is already in progress. Please wait.' };
     }
 
+    const fallbackPlan = state.plans.find((p) => p.id === planId);
+    if (!fallbackPlan) return { ok: false, message: 'Investment plan is unavailable.' };
+
+    inFlightRef.current.invest = true;
     const invId = makeId('inv');
     const txId = makeId('tx');
     const notifId = makeId('notif');
     const ref = `TKI-INV-${Math.floor(10000 + Math.random() * 89999)}`;
-    const newBalance = Number((state.walletBalance - plan.investAmount).toFixed(2));
-    const startDate = new Date().toLocaleDateString('en-US', {
-      month: 'short',
-      day: '2-digit',
-      year: 'numeric',
-    });
-    const maturityDate = formatFutureDate(plan.durationDays);
-
-    const batch = writeBatch(db);
-
-    batch.update(doc(db, 'users', uid), {
-      walletBalance: newBalance,
-      lastInvestmentId: invId,
-      updatedAt: serverTimestamp(),
-    });
-
-    batch.set(doc(db, 'investments', invId), {
-      id: invId,
-      userId: uid,
-      planId: plan.id,
-      planTitle: plan.title,
-      investAmount: plan.investAmount,
-      estimatedReturnMin: plan.estimatedPayoutMin,
-      estimatedReturnMax: plan.estimatedPayoutMax,
-      durationDays: plan.durationDays,
-      managementFeePercent: plan.managementFeePercent,
-      termsAccepted: true,
-      startDate,
-      maturityDate,
-      progressPercent: 5,
-      status: 'Active',
-      image: plan.image,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    batch.set(doc(db, 'transactions', txId), {
-      id: txId,
-      userId: uid,
-      reference: ref,
-      type: 'invest',
-      title: plan.title,
-      method: 'Wallet Balance',
-      amount: plan.investAmount,
-      isCredit: false,
-      status: 'Completed',
-      note: `${plan.durationDays}-Day cycle · Est. ${plan.estimatedAnnualReturn} (variable, fee ${plan.managementFeePercent}%)`,
-      relatedDocId: invId,
-      createdAt: serverTimestamp(),
-    });
-
-    batch.set(doc(db, 'notifications', notifId), {
-      id: notifId,
-      userId: uid,
-      title: 'Plan Subscription Confirmed',
-      message: `৳${plan.investAmount.toLocaleString()} allocated to ${plan.title}.`,
-      type: 'investment',
-      read: false,
-      targetTab: 'home',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
 
     try {
-      await batch.commit();
-      showToast(`Subscribed to ${plan.title} (৳${plan.investAmount.toLocaleString()})!`);
+      const committedTitle = await runTransaction(db, async (tx) => {
+        const userRef = doc(db, 'users', uid);
+        const planRef = doc(db, 'investmentPlans', planId);
+
+        const [userSnap, planSnap] = await Promise.all([tx.get(userRef), tx.get(planRef)]);
+        if (!userSnap.exists()) {
+          throw new Error('User wallet profile not found.');
+        }
+        const userData = userSnap.data();
+        if (userData.blocked) {
+          throw new Error('Your account is currently blocked by an administrator.');
+        }
+
+        let activePlan = fallbackPlan;
+        if (planSnap.exists()) {
+          const p = planSnap.data();
+          if (p.active === false) {
+            throw new Error('This investment plan is currently paused by administration.');
+          }
+          activePlan = {
+            ...fallbackPlan,
+            id: p.id || fallbackPlan.id,
+            title: String(p.title || fallbackPlan.title),
+            investAmount: Number(p.investAmount ?? fallbackPlan.investAmount),
+            estimatedAnnualReturn: String(p.estimatedAnnualReturn || fallbackPlan.estimatedAnnualReturn),
+            estimatedPayoutMin: Number(p.estimatedPayoutMin ?? fallbackPlan.estimatedPayoutMin),
+            estimatedPayoutMax: Number(p.estimatedPayoutMax ?? fallbackPlan.estimatedPayoutMax),
+            durationDays: Number(p.durationDays ?? fallbackPlan.durationDays),
+            managementFeePercent: Number(p.managementFeePercent ?? fallbackPlan.managementFeePercent),
+            image: String(p.image || fallbackPlan.image),
+          };
+        }
+
+        const freshBalance = Number(userData.walletBalance || 0);
+        if (freshBalance < activePlan.investAmount) {
+          throw new Error(
+            `Insufficient wallet balance. You need ৳${activePlan.investAmount.toLocaleString()} (verified balance: ৳${freshBalance.toLocaleString()}).`
+          );
+        }
+
+        const newBalance = Number((freshBalance - activePlan.investAmount).toFixed(2));
+        const startDate = new Date().toLocaleDateString('en-US', {
+          month: 'short',
+          day: '2-digit',
+          year: 'numeric',
+        });
+        const maturityDate = formatFutureDate(activePlan.durationDays);
+
+        tx.update(userRef, {
+          walletBalance: newBalance,
+          lastInvestmentId: invId,
+          updatedAt: serverTimestamp(),
+        });
+
+        tx.set(doc(db, 'investments', invId), {
+          id: invId,
+          userId: uid,
+          planId: activePlan.id,
+          planTitle: activePlan.title,
+          investAmount: activePlan.investAmount,
+          estimatedReturnMin: activePlan.estimatedPayoutMin,
+          estimatedReturnMax: activePlan.estimatedPayoutMax,
+          durationDays: activePlan.durationDays,
+          managementFeePercent: activePlan.managementFeePercent,
+          termsAccepted: true,
+          startDate,
+          maturityDate,
+          progressPercent: 5,
+          status: 'Active',
+          image: activePlan.image,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        tx.set(doc(db, 'transactions', txId), {
+          id: txId,
+          userId: uid,
+          reference: ref,
+          type: 'invest',
+          title: activePlan.title,
+          method: 'Wallet Balance',
+          amount: activePlan.investAmount,
+          isCredit: false,
+          status: 'Completed',
+          note: `${activePlan.durationDays}-Day cycle · Est. ${activePlan.estimatedAnnualReturn} (variable, fee ${activePlan.managementFeePercent}%)`,
+          relatedDocId: invId,
+          createdAt: serverTimestamp(),
+        });
+
+        tx.set(doc(db, 'notifications', notifId), {
+          id: notifId,
+          userId: uid,
+          title: 'Plan Subscription Confirmed',
+          message: `৳${activePlan.investAmount.toLocaleString()} allocated to ${activePlan.title}.`,
+          type: 'investment',
+          read: false,
+          targetTab: 'home',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        return { title: activePlan.title, amount: activePlan.investAmount };
+      });
+
+      showToast(`Subscribed to ${committedTitle.title} (৳${committedTitle.amount.toLocaleString()})!`);
       return { ok: true, message: 'Investment activated.' };
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `investments/${invId}`);
+      logMutationDiagnostic(err, OperationType.WRITE, `investments/${invId}`);
+      return { ok: false, message: mapFirestoreActionError(err, 'Failed to activate investment plan.') };
+    } finally {
+      inFlightRef.current.invest = false;
     }
   };
 
@@ -1093,7 +1279,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `notifications/${id}`);
+      logMutationDiagnostic(err, OperationType.UPDATE, `notifications/${id}`);
     }
   };
 
@@ -1111,7 +1297,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       await batch.commit();
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, 'notifications');
+      logMutationDiagnostic(err, OperationType.UPDATE, 'notifications');
     }
   };
 
@@ -1124,12 +1310,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (state.profile.blocked) {
       return { ok: false, message: 'Your account is currently blocked by an administrator.' };
     }
+    if (inFlightRef.current.ticket) {
+      return { ok: false, message: 'Ticket submission is already in progress.' };
+    }
     const cleanSubject = subject.trim().slice(0, 120);
     const cleanMsg = message.trim().slice(0, 1000);
     if (cleanSubject.length < 3 || cleanMsg.length < 1) {
       return { ok: false, message: 'Please enter a valid subject (min 3 chars) and message.' };
     }
 
+    inFlightRef.current.ticket = true;
     const ticketId = makeId('TCK');
     const msgId = makeId('msg');
     const batch = writeBatch(db);
@@ -1159,12 +1349,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       showToast(`Support ticket ${ticketId} submitted!`);
       return { ok: true, message: 'Ticket created.' };
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `supportTickets/${ticketId}`);
+      logMutationDiagnostic(err, OperationType.WRITE, `supportTickets/${ticketId}`);
+      return { ok: false, message: mapFirestoreActionError(err, 'Failed to submit support ticket.') };
+    } finally {
+      inFlightRef.current.ticket = false;
     }
   };
 
   const replyToTicket = async (ticketId: string, text: string) => {
     if (!uid || !text.trim()) return;
+    if (state.profile.blocked) {
+      showToast('Account access is restricted.', 'error');
+      return;
+    }
     const msgId = makeId('msg');
     const batch = writeBatch(db);
 
@@ -1184,12 +1381,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       await batch.commit();
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `supportTickets/${ticketId}/messages/${msgId}`);
+      logMutationDiagnostic(err, OperationType.WRITE, `supportTickets/${ticketId}/messages/${msgId}`);
+      showToast(mapFirestoreActionError(err, 'Failed to send reply.'), 'error');
     }
   };
 
   const updateProfile = async (updates: Partial<UserProfile>) => {
     if (!uid) return;
+    if (state.profile.blocked) {
+      showToast('Account access is restricted.', 'error');
+      return;
+    }
     const allowed: Record<string, unknown> = { updatedAt: serverTimestamp() };
     if (typeof updates.name === 'string' && updates.name.trim().length >= 2) {
       allowed.name = updates.name.trim().slice(0, 80);
@@ -1205,7 +1407,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       await updateDoc(doc(db, 'users', uid), allowed);
       showToast('Account settings saved to Firebase!');
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+      logMutationDiagnostic(err, OperationType.UPDATE, `users/${uid}`);
+      showToast(mapFirestoreActionError(err, 'Failed to save account settings.'), 'error');
     }
   };
 
@@ -1217,6 +1420,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setActiveTab,
         authView,
         setAuthView,
+        authModalOpen,
+        openAuthModal,
+        closeAuthModal,
         toast,
         showToast,
         login,

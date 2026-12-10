@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -157,6 +157,15 @@ export function ActionModals({ modal, onClose, onOpenModal }: ActionModalsProps)
   const [selectedAssetTab, setSelectedAssetTab] = useState<AssetInfo['id']>(
     modal?.kind === 'assets' && modal.selectedAssetId ? modal.selectedAssetId : 'gold'
   );
+
+  useEffect(() => {
+    setErrorMsg('');
+    setAcceptedRiskTerms(false);
+    setSubmitting(false);
+    if (modal?.kind === 'assets' && modal.selectedAssetId) {
+      setSelectedAssetTab(modal.selectedAssetId);
+    }
+  }, [modal]);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     setErrorMsg('');
@@ -1167,9 +1176,9 @@ export function ActionModals({ modal, onClose, onOpenModal }: ActionModalsProps)
               <div className="p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div>
-                    <h3 className="font-display font-bold text-lg text-[#0B2447]">{activeAsset.name} Reserve Pool</h3>
+                    <h3 className="font-display font-bold text-lg text-[#0B2447]">{activeAsset.name} Category Pool</h3>
                     <p className="text-xs text-slate-500">
-                      Custodian: {activeAsset.custodian} · Risk: {activeAsset.riskProfile}
+                      Risk Profile: {activeAsset.riskProfile} · Target Mix: {activeAsset.allocationPercent}%
                     </p>
                   </div>
                   <div className="text-right">
@@ -1191,11 +1200,15 @@ export function ActionModals({ modal, onClose, onOpenModal }: ActionModalsProps)
                 <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200/70 text-[11px] text-amber-900">
                   <strong>Risk Notice:</strong> {activeAsset.riskNote}
                 </div>
-                <div className="pt-2 flex items-center justify-between border-t border-emerald-100 text-xs">
-                  <span className="text-slate-500">Audited Reserve Valuation</span>
-                  <span className="font-display font-bold text-[#0B2447] tabular-nums">
-                    ৳{(activeAsset.reserveValueBdt / 1000000).toFixed(2)} Million
-                  </span>
+                <div className="pt-2 space-y-1 border-t border-emerald-100 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <span className="text-slate-500">Valuation Basis</span>
+                    <span className="font-semibold text-[#0B2447] text-right">{activeAsset.valuationBasis}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <span className="text-slate-500">Liquidity Terms</span>
+                    <span className="font-semibold text-[#0B2447] text-right">{activeAsset.liquidityProfile}</span>
+                  </div>
                 </div>
               </div>
             </div>

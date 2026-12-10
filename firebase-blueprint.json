@@ -98,6 +98,20 @@
         "updatedAt"
       ]
     },
+    "DepositTrxLock": {
+      "title": "DepositTrxLock",
+      "description": "Unique transaction ID lock preventing duplicate deposit submissions for the same payment reference.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 4, "maxLength": 96, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "paymentMethod": { "type": "string", "enum": ["bKash", "Nagad", "Rocket", "Bank Transfer"] },
+        "transactionId": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "requestId", "userId", "paymentMethod", "transactionId", "createdAt"]
+    },
     "WithdrawRequest": {
       "title": "WithdrawRequest",
       "description": "Pending withdrawal request validated against available wallet balance.",
@@ -429,6 +443,10 @@
     "/depositRequests/{requestId}": {
       "schema": { "$ref": "#/entities/DepositRequest" },
       "description": "Member deposit requests pending server/admin verification."
+    },
+    "/depositTrxLocks/{trxKey}": {
+      "schema": { "$ref": "#/entities/DepositTrxLock" },
+      "description": "Unique deposit transaction ID locks preventing duplicate claims."
     },
     "/withdrawRequests/{requestId}": {
       "schema": { "$ref": "#/entities/WithdrawRequest" },

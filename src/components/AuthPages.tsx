@@ -14,11 +14,20 @@ import {
   ShieldCheck,
   User,
   UserPlus,
+  X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { LegalDocumentTab, LegalModal } from './LegalModal';
 
-export function AuthPages({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
+interface AuthPagesProps {
+  asModal?: boolean;
+  onClose?: () => void;
+  onAdminSuccess?: () => void;
+}
+
+export function AuthPages({ asModal = false, onClose, onAdminSuccess }: AuthPagesProps) {
   const { authView, setAuthView, login, loginWithGoogle, register, sendPasswordReset } = useApp();
+  const [legalTab, setLegalTab] = useState<LegalDocumentTab | null>(null);
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -53,6 +62,15 @@ export function AuthPages({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
     }
   }, [setAuthView]);
 
+  useEffect(() => {
+    if (!asModal || !onClose) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [asModal, onClose]);
+
   const switchView = (next: 'login' | 'register' | 'forgot') => {
     setErrorMsg('');
     setResetSent(false);
@@ -65,7 +83,15 @@ export function AuthPages({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
     setSubmitting(true);
     const res = await login(email, password);
     setSubmitting(false);
-    if (!res.ok) setErrorMsg(res.message);
+    if (!res.ok) {
+      setErrorMsg(res.message);
+      return;
+    }
+    if (res.isAdmin && onAdminSuccess) {
+      onAdminSuccess();
+    } else {
+      onClose?.();
+    }
   };
 
   const handleGoogleSignIn = async () => {
@@ -73,7 +99,15 @@ export function AuthPages({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
     setSubmitting(true);
     const res = await loginWithGoogle();
     setSubmitting(false);
-    if (!res.ok) setErrorMsg(res.message);
+    if (!res.ok) {
+      setErrorMsg(res.message);
+      return;
+    }
+    if (res.isAdmin && onAdminSuccess) {
+      onAdminSuccess();
+    } else {
+      onClose?.();
+    }
   };
 
   const handleRegister = async (e: React.FormEvent) => {
@@ -96,7 +130,11 @@ export function AuthPages({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
       referralCode: regReferral,
     });
     setSubmitting(false);
-    if (!res.ok) setErrorMsg(res.message);
+    if (!res.ok) {
+      setErrorMsg(res.message);
+      return;
+    }
+    onClose?.();
   };
 
   const handleSendReset = async (e: React.FormEvent) => {
@@ -112,23 +150,16 @@ export function AuthPages({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
     setResetSent(true);
   };
 
-  return (
-    <div className="min-h-screen flex flex-col items-center justify-center px-3 py-6 sm:py-10 relative overflow-hidden">
-      {/* Ambient Tk Invest Sky & Fresh Leaf Background */}
-      <div className="fixed inset-0 pointer-events-none -z-10 overflow-hidden" aria-hidden="true">
-        <div className="absolute -top-24 -left-24 w-96 h-96 rounded-full bg-emerald-200/35 blur-3xl" />
-        <div className="absolute top-12 right-0 w-96 h-96 rounded-full bg-sky-200/40 blur-3xl" />
-        <div className="absolute bottom-10 left-1/3 w-80 h-80 rounded-full bg-lime-200/25 blur-3xl" />
-      </div>
-
+  const cardContent = (
+    <>
       {/* Brand Lockup */}
       <motion.div
         initial={{ opacity: 0, y: -8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
-        className="flex items-center gap-2.5 mb-5"
+        className={`flex items-center gap-2.5 ${asModal ? 'mb-3 justify-center' : 'mb-5'}`}
       >
-        <div className="w-11 h-11 flex items-center justify-center">
+        <div className="w-10 h-10 sm:w-11 sm:h-11 flex items-center justify-center">
           <svg viewBox="0 0 48 48" className="w-full h-full drop-shadow-sm" aria-hidden="true">
             <defs>
               <linearGradient id="authBarGrad" x1="0" y1="0" x2="0" y2="1">
@@ -155,41 +186,54 @@ export function AuthPages({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
           </svg>
         </div>
         <div className="leading-none">
-          <div className="font-display font-extrabold text-3xl tracking-tight">
-            <span className="text-[#059669]">Tk</span> <span className="text-[#0B2447]">Invest</span>
+          <div className="font-display font-extrabold text-2xl sm:text-3xl tracking-tight">
+            <span className={asModal ? 'text-[#34d399]' : 'text-[#059669]'}>Tk</span>{' '}
+            <span className={asModal ? 'text-white' : 'text-[#0B2447]'}>Invest</span>
           </div>
-          <p className="text-xs font-semibold italic text-[#0B2447]/80 mt-0.5">
+          <p className={`text-xs font-semibold italic mt-0.5 ${asModal ? 'text-emerald-100/90' : 'text-[#0B2447]/80'}`}>
             Invest Today, Prosper Tomorrow
           </p>
         </div>
       </motion.div>
 
       {/* Main Card */}
-      <div className="w-full max-w-md rounded-3xl bg-white/95 backdrop-blur-md border border-emerald-200/80 shadow-[0_18px_45px_-12px_rgba(11,36,71,0.14)] overflow-hidden">
+      <div className="relative w-full max-w-md rounded-3xl bg-white/95 backdrop-blur-md border border-emerald-200/80 shadow-[0_18px_45px_-12px_rgba(11,36,71,0.22)] overflow-hidden">
         {/* Top Tab Switcher for Login / Register */}
-        <div className="grid grid-cols-2 bg-gradient-to-r from-emerald-50 to-sky-50 p-1.5 border-b border-emerald-100">
-          <button
-            type="button"
-            onClick={() => switchView('login')}
-            className={`py-2.5 rounded-2xl text-xs sm:text-sm font-display font-bold transition-all ${
-              authView === 'login'
-                ? 'bg-white text-[#059669] shadow-sm'
-                : 'text-slate-600 hover:text-[#0B2447]'
-            }`}
-          >
-            Sign In
-          </button>
-          <button
-            type="button"
-            onClick={() => switchView('register')}
-            className={`py-2.5 rounded-2xl text-xs sm:text-sm font-display font-bold transition-all ${
-              authView === 'register'
-                ? 'bg-white text-[#059669] shadow-sm'
-                : 'text-slate-600 hover:text-[#0B2447]'
-            }`}
-          >
-            Create Account
-          </button>
+        <div className="flex items-center gap-1.5 bg-gradient-to-r from-emerald-50 to-sky-50 p-1.5 border-b border-emerald-100">
+          <div className="flex-1 grid grid-cols-2 gap-1">
+            <button
+              type="button"
+              onClick={() => switchView('login')}
+              className={`py-2.5 rounded-2xl text-xs sm:text-sm font-display font-bold transition-all ${
+                authView === 'login'
+                  ? 'bg-white text-[#059669] shadow-sm'
+                  : 'text-slate-600 hover:text-[#0B2447]'
+              }`}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              onClick={() => switchView('register')}
+              className={`py-2.5 rounded-2xl text-xs sm:text-sm font-display font-bold transition-all ${
+                authView === 'register'
+                  ? 'bg-white text-[#059669] shadow-sm'
+                  : 'text-slate-600 hover:text-[#0B2447]'
+              }`}
+            >
+              Create Account
+            </button>
+          </div>
+          {asModal && onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close sign in dialog"
+              className="p-2 rounded-xl bg-white/80 hover:bg-white text-slate-500 hover:text-slate-800 border border-emerald-100 transition-colors shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
 
         <div className="p-5 sm:p-6">
@@ -430,7 +474,40 @@ export function AuthPages({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
                     className="mt-0.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
                   />
                   <span>
-                    I agree to Tk Invest Terms &amp; Conditions and acknowledge that investment returns are variable and capital is subject to market risk.
+                    I agree to the{' '}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        setLegalTab('terms');
+                      }}
+                      className="font-bold text-emerald-700 hover:underline"
+                    >
+                      Terms of Service
+                    </button>
+                    ,{' '}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        setLegalTab('privacy');
+                      }}
+                      className="font-bold text-emerald-700 hover:underline"
+                    >
+                      Privacy Policy
+                    </button>
+                    , and acknowledge the{' '}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        setLegalTab('risk');
+                      }}
+                      className="font-bold text-emerald-700 hover:underline"
+                    >
+                      Risk Disclosure
+                    </button>{' '}
+                    that returns are variable and capital is at risk.
                   </span>
                 </label>
 
@@ -572,22 +649,72 @@ export function AuthPages({ onOpenAdmin }: { onOpenAdmin?: () => void }) {
           </AnimatePresence>
 
           <div className="mt-5 pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-            <span className="inline-flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              <span>Transparent terms · Capital at risk</span>
-            </span>
-            {onOpenAdmin && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                <span>Capital at risk ·</span>
+              </span>
               <button
                 type="button"
-                onClick={onOpenAdmin}
-                className="font-bold text-[#0B2447] hover:text-emerald-700 hover:underline"
+                onClick={() => setLegalTab('risk')}
+                className="font-semibold text-emerald-700 hover:underline"
               >
-                Admin Portal
+                Risk &amp; Terms
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() => setLegalTab('privacy')}
+                className="font-semibold text-slate-600 hover:underline"
+              >
+                Privacy
+              </button>
+            </div>
           </div>
         </div>
       </div>
+
+      <LegalModal
+        open={legalTab !== null}
+        initialTab={legalTab || 'risk'}
+        onClose={() => setLegalTab(null)}
+      />
+    </>
+  );
+
+  if (asModal) {
+    return (
+      <motion.div
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        exit={{ opacity: 0 }}
+        transition={{ duration: 0.16 }}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onClose?.();
+        }}
+        className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+      >
+        <motion.div
+          initial={{ opacity: 0, scale: 0.96, y: 12 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          exit={{ opacity: 0, scale: 0.96, y: 12 }}
+          transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+          className="w-full max-w-md my-auto"
+        >
+          {cardContent}
+        </motion.div>
+      </motion.div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen flex flex-col items-center justify-center px-3 py-6 sm:py-10 relative overflow-hidden">
+      {/* Ambient Tk Invest Sky & Fresh Leaf Background */}
+      <div className="fixed inset-0 pointer-events-none -z-10 overflow-hidden" aria-hidden="true">
+        <div className="absolute -top-24 -left-24 w-96 h-96 rounded-full bg-emerald-200/35 blur-3xl" />
+        <div className="absolute top-12 right-0 w-96 h-96 rounded-full bg-sky-200/40 blur-3xl" />
+        <div className="absolute bottom-10 left-1/3 w-80 h-80 rounded-full bg-lime-200/25 blur-3xl" />
+      </div>
+      {cardContent}
     </div>
   );
 }

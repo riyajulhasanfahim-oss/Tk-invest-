@@ -16,10 +16,11 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
-  updateDoc,
+  Transaction,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -128,17 +129,20 @@ function makeId(prefix: string): string {
   return `${prefix}-${Date.now()}-${rand}`;
 }
 
+const ADMIN_EMAILS = ['frofficialbd1@gmail.com', 'support.rjworld@gmail.com'];
+
 async function verifyServerAdminAccess(user: User): Promise<{ authorized: boolean; reason?: string; needsVerification?: boolean }> {
   try {
-    // Performs a real server-side rules check on /admins/{uid}; isAdmin() allows get if uid is in admins OR verified primary admin email
+    // Performs a real server-side rules check on /admins/{uid}; isAdmin() allows get if uid is in admins OR verified admin email
     await getDocFromServer(doc(db, 'admins', user.uid));
     return { authorized: true };
   } catch {
-    if (user.email?.toLowerCase() === 'frofficialbd1@gmail.com' && !user.emailVerified) {
+    const email = user.email?.toLowerCase() || '';
+    if (ADMIN_EMAILS.includes(email) && !user.emailVerified) {
       return {
         authorized: false,
         needsVerification: true,
-        reason: 'Please verify your administrator email address before accessing the Admin Panel, or sign in with Google.',
+        reason: 'Please verify your administrator email address before accessing the Admin Panel, or add your UID to the admins collection in Firestore.',
       };
     }
     return {
@@ -583,6 +587,27 @@ export function AdminProvider({ children, active }: { children: React.ReactNode;
     });
   };
 
+  const appendAdminLogToTx = (
+    tx: Transaction,
+    category: AdminLogItem['category'],
+    action: string,
+    targetId: string,
+    details: string
+  ) => {
+    if (!adminUser) return;
+    const logId = makeId('log');
+    tx.set(doc(db, 'adminLogs', logId), {
+      id: logId,
+      adminUid: adminUser.uid,
+      adminEmail: (adminUser.email || 'admin@tkinvest.bd').slice(0, 120),
+      category,
+      action: action.slice(0, 120),
+      targetId: targetId.slice(0, 128),
+      details: details.slice(0, 300),
+      createdAt: serverTimestamp(),
+    });
+  };
+
   const findRelatedPendingTxId = async (relatedDocId: string): Promise<string | null> => {
     const local = transactions.find((t) => t.relatedDocId === relatedDocId && t.status === 'Pending');
     if (local) return local.id;
@@ -734,50 +759,65 @@ export function AdminProvider({ children, active }: { children: React.ReactNode;
     if (req.status !== 'Pending') return { ok: false, message: 'Deposit already processed.' };
 
     try {
-      const userSnap = await getDocFromServer(doc(db, 'users', req.userId));
-      if (!userSnap.exists()) return { ok: false, message: 'User account not found.' };
-      const currentBalance = Number(userSnap.data().walletBalance || 0);
-      const newBalance = Number((currentBalance + req.amount).toFixed(2));
-      const txId = await findRelatedPendingTxId(req.id);
+      const candidateTxId = await findRelatedPendingTxId(req.id);
 
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'depositRequests', req.id), {
-        status: 'Approved',
-        adminNote: (adminNote || 'Verified payment receipt').trim().slice(0, 240),
-        reviewedBy: (adminUser.email || 'admin').slice(0, 120),
-        updatedAt: serverTimestamp(),
-      });
-      batch.update(doc(db, 'users', req.userId), {
-        walletBalance: newBalance,
-        updatedAt: serverTimestamp(),
-      });
-      if (txId) {
-        batch.update(doc(db, 'transactions', txId), {
-          status: 'Completed',
-          note: (adminNote || `Verified TrxID ${req.transactionId}`).trim().slice(0, 240),
+      await runTransaction(db, async (tx) => {
+        const reqRef = doc(db, 'depositRequests', req.id);
+        const userRef = doc(db, 'users', req.userId);
+        const txRef = candidateTxId ? doc(db, 'transactions', candidateTxId) : null;
+
+        const [reqSnap, userSnap, txSnap] = await Promise.all([
+          tx.get(reqRef),
+          tx.get(userRef),
+          txRef ? tx.get(txRef) : Promise.resolve(null),
+        ]);
+
+        if (!reqSnap.exists()) throw new Error('Deposit request not found.');
+        const reqData = reqSnap.data();
+        if (reqData.status !== 'Pending') throw new Error('Deposit request has already been processed.');
+        if (!userSnap.exists()) throw new Error('User account not found.');
+
+        const depositAmount = Number(reqData.amount || req.amount);
+        const currentBalance = Number(userSnap.data().walletBalance || 0);
+        const newBalance = Number((currentBalance + depositAmount).toFixed(2));
+
+        tx.update(reqRef, {
+          status: 'Approved',
+          adminNote: (adminNote || 'Verified payment receipt').trim().slice(0, 240),
+          reviewedBy: (adminUser.email || 'admin').slice(0, 120),
+          updatedAt: serverTimestamp(),
         });
-      }
-      const notifId = makeId('notif');
-      batch.set(doc(db, 'notifications', notifId), {
-        id: notifId,
-        userId: req.userId,
-        title: 'Deposit Approved',
-        message: `৳${req.amount.toLocaleString()} (${req.transactionId}) has been credited to your wallet.`,
-        type: 'deposit',
-        read: false,
-        targetTab: 'transaction',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        tx.update(userRef, {
+          walletBalance: newBalance,
+          updatedAt: serverTimestamp(),
+        });
+        if (txRef && txSnap?.exists() && txSnap.data().status === 'Pending') {
+          tx.update(txRef, {
+            status: 'Completed',
+            note: (adminNote || `Verified TrxID ${reqData.transactionId || req.transactionId}`).trim().slice(0, 240),
+          });
+        }
+        const notifId = makeId('notif');
+        tx.set(doc(db, 'notifications', notifId), {
+          id: notifId,
+          userId: req.userId,
+          title: 'Deposit Approved',
+          message: `৳${depositAmount.toLocaleString()} (${reqData.transactionId || req.transactionId}) has been credited to your wallet.`,
+          type: 'deposit',
+          read: false,
+          targetTab: 'transaction',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        appendAdminLogToTx(
+          tx,
+          'deposits',
+          'Approved Deposit',
+          req.id,
+          `Credited ৳${depositAmount.toLocaleString()} to ${req.memberId || req.userId} (TrxID: ${req.transactionId})`
+        );
       });
-      appendAdminLogToBatch(
-        batch,
-        'deposits',
-        'Approved Deposit',
-        req.id,
-        `Credited ৳${req.amount.toLocaleString()} to ${req.memberId || req.userId} (TrxID: ${req.transactionId})`
-      );
 
-      await batch.commit();
       showToast(`Approved ৳${req.amount.toLocaleString()} deposit!`);
       return { ok: true, message: 'Deposit approved.' };
     } catch (err) {
@@ -790,41 +830,60 @@ export function AdminProvider({ children, active }: { children: React.ReactNode;
     if (req.status !== 'Pending') return { ok: false, message: 'Deposit already processed.' };
 
     try {
-      const txId = await findRelatedPendingTxId(req.id);
+      const candidateTxId = await findRelatedPendingTxId(req.id);
       const reason = (adminNote || 'Payment details could not be verified').trim().slice(0, 240);
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'depositRequests', req.id), {
-        status: 'Rejected',
-        adminNote: reason,
-        reviewedBy: (adminUser.email || 'admin').slice(0, 120),
-        updatedAt: serverTimestamp(),
-      });
-      if (txId) {
-        batch.update(doc(db, 'transactions', txId), {
+
+      await runTransaction(db, async (tx) => {
+        const reqRef = doc(db, 'depositRequests', req.id);
+        const txRef = candidateTxId ? doc(db, 'transactions', candidateTxId) : null;
+        const [reqSnap, txSnap] = await Promise.all([
+          tx.get(reqRef),
+          txRef ? tx.get(txRef) : Promise.resolve(null),
+        ]);
+
+        if (!reqSnap.exists()) throw new Error('Deposit request not found.');
+        if (reqSnap.data().status !== 'Pending') throw new Error('Deposit request has already been processed.');
+
+        tx.update(reqRef, {
           status: 'Rejected',
-          note: reason,
+          adminNote: reason,
+          reviewedBy: (adminUser.email || 'admin').slice(0, 120),
+          updatedAt: serverTimestamp(),
         });
-      }
-      const notifId = makeId('notif');
-      batch.set(doc(db, 'notifications', notifId), {
-        id: notifId,
-        userId: req.userId,
-        title: 'Deposit Rejected',
-        message: `Your ৳${req.amount.toLocaleString()} deposit (${req.transactionId}) was rejected: ${reason}`,
-        type: 'deposit',
-        read: false,
-        targetTab: 'transaction',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        if (txRef && txSnap?.exists() && txSnap.data().status === 'Pending') {
+          tx.update(txRef, {
+            status: 'Rejected',
+            note: reason,
+          });
+        }
+        const notifId = makeId('notif');
+        tx.set(doc(db, 'notifications', notifId), {
+          id: notifId,
+          userId: req.userId,
+          title: 'Deposit Rejected',
+          message: `Your ৳${req.amount.toLocaleString()} deposit (${req.transactionId}) was rejected: ${reason}`,
+          type: 'deposit',
+          read: false,
+          targetTab: 'transaction',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        appendAdminLogToTx(
+          tx,
+          'deposits',
+          'Rejected Deposit',
+          req.id,
+          `Rejected ৳${req.amount.toLocaleString()} for ${req.memberId || req.userId}: ${reason}`
+        );
       });
-      appendAdminLogToBatch(
-        batch,
-        'deposits',
-        'Rejected Deposit',
-        req.id,
-        `Rejected ৳${req.amount.toLocaleString()} for ${req.memberId || req.userId}: ${reason}`
-      );
-      await batch.commit();
+
+      const methodSlug = req.paymentMethod.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
+      const cleanTrxAlnum = req.transactionId.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+      if (cleanTrxAlnum.length >= 4) {
+        const trxLockId = `${methodSlug}_${cleanTrxAlnum}`.slice(0, 96);
+        await deleteDoc(doc(db, 'depositTrxLocks', trxLockId)).catch(() => undefined);
+      }
+
       showToast('Deposit request rejected.');
       return { ok: true, message: 'Deposit rejected.' };
     } catch (err) {
@@ -845,56 +904,71 @@ export function AdminProvider({ children, active }: { children: React.ReactNode;
     }
 
     try {
-      const userSnap = await getDocFromServer(doc(db, 'users', req.userId));
-      if (!userSnap.exists()) return { ok: false, message: 'User account not found.' };
-      const currentBalance = Number(userSnap.data().walletBalance || 0);
-      if (currentBalance < req.amount) {
-        return {
-          ok: false,
-          message: `User wallet balance (৳${currentBalance.toLocaleString()}) is lower than requested ৳${req.amount.toLocaleString()}.`,
-        };
-      }
-      const newBalance = Number((currentBalance - req.amount).toFixed(2));
-      const txId = await findRelatedPendingTxId(req.id);
+      const candidateTxId = await findRelatedPendingTxId(req.id);
 
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'withdrawRequests', req.id), {
-        status: 'Approved',
-        payoutReference: cleanRef,
-        adminNote: (adminNote || 'Payout processed').trim().slice(0, 240),
-        reviewedBy: (adminUser.email || 'admin').slice(0, 120),
-        updatedAt: serverTimestamp(),
-      });
-      batch.update(doc(db, 'users', req.userId), {
-        walletBalance: newBalance,
-        updatedAt: serverTimestamp(),
-      });
-      if (txId) {
-        batch.update(doc(db, 'transactions', txId), {
-          status: 'Completed',
-          note: `Payout Ref: ${cleanRef}`.slice(0, 240),
+      await runTransaction(db, async (tx) => {
+        const reqRef = doc(db, 'withdrawRequests', req.id);
+        const userRef = doc(db, 'users', req.userId);
+        const txRef = candidateTxId ? doc(db, 'transactions', candidateTxId) : null;
+
+        const [reqSnap, userSnap, txSnap] = await Promise.all([
+          tx.get(reqRef),
+          tx.get(userRef),
+          txRef ? tx.get(txRef) : Promise.resolve(null),
+        ]);
+
+        if (!reqSnap.exists()) throw new Error('Withdrawal request not found.');
+        const reqData = reqSnap.data();
+        if (reqData.status !== 'Pending') throw new Error('Withdrawal has already been processed.');
+        if (!userSnap.exists()) throw new Error('User account not found.');
+
+        const withdrawAmount = Number(reqData.amount || req.amount);
+        const currentBalance = Number(userSnap.data().walletBalance || 0);
+        if (currentBalance < withdrawAmount) {
+          throw new Error(
+            `User wallet balance (৳${currentBalance.toLocaleString()}) is lower than requested ৳${withdrawAmount.toLocaleString()}.`
+          );
+        }
+        const newBalance = Number((currentBalance - withdrawAmount).toFixed(2));
+
+        tx.update(reqRef, {
+          status: 'Approved',
+          payoutReference: cleanRef,
+          adminNote: (adminNote || 'Payout processed').trim().slice(0, 240),
+          reviewedBy: (adminUser.email || 'admin').slice(0, 120),
+          updatedAt: serverTimestamp(),
         });
-      }
-      const notifId = makeId('notif');
-      batch.set(doc(db, 'notifications', notifId), {
-        id: notifId,
-        userId: req.userId,
-        title: 'Withdrawal Processed',
-        message: `৳${req.amount.toLocaleString()} sent to ${req.paymentMethod} (${req.accountNumber}). Ref: ${cleanRef}`,
-        type: 'withdraw',
-        read: false,
-        targetTab: 'transaction',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        tx.update(userRef, {
+          walletBalance: newBalance,
+          updatedAt: serverTimestamp(),
+        });
+        if (txRef && txSnap?.exists() && txSnap.data().status === 'Pending') {
+          tx.update(txRef, {
+            status: 'Completed',
+            note: `Payout Ref: ${cleanRef}`.slice(0, 240),
+          });
+        }
+        const notifId = makeId('notif');
+        tx.set(doc(db, 'notifications', notifId), {
+          id: notifId,
+          userId: req.userId,
+          title: 'Withdrawal Processed',
+          message: `৳${withdrawAmount.toLocaleString()} sent to ${req.paymentMethod} (${req.accountNumber}). Ref: ${cleanRef}`,
+          type: 'withdraw',
+          read: false,
+          targetTab: 'transaction',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        appendAdminLogToTx(
+          tx,
+          'withdrawals',
+          'Approved Withdrawal',
+          req.id,
+          `Processed ৳${withdrawAmount.toLocaleString()} to ${req.memberId || req.userId} via ${req.paymentMethod} (Ref: ${cleanRef})`
+        );
       });
-      appendAdminLogToBatch(
-        batch,
-        'withdrawals',
-        'Approved Withdrawal',
-        req.id,
-        `Processed ৳${req.amount.toLocaleString()} to ${req.memberId || req.userId} via ${req.paymentMethod} (Ref: ${cleanRef})`
-      );
-      await batch.commit();
+
       showToast(`Approved ৳${req.amount.toLocaleString()} withdrawal!`);
       return { ok: true, message: 'Withdrawal approved.' };
     } catch (err) {
@@ -907,41 +981,53 @@ export function AdminProvider({ children, active }: { children: React.ReactNode;
     if (req.status !== 'Pending') return { ok: false, message: 'Withdrawal already processed.' };
 
     try {
-      const txId = await findRelatedPendingTxId(req.id);
+      const candidateTxId = await findRelatedPendingTxId(req.id);
       const reason = (adminNote || 'Invalid payout account details').trim().slice(0, 240);
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'withdrawRequests', req.id), {
-        status: 'Rejected',
-        adminNote: reason,
-        reviewedBy: (adminUser.email || 'admin').slice(0, 120),
-        updatedAt: serverTimestamp(),
-      });
-      if (txId) {
-        batch.update(doc(db, 'transactions', txId), {
+
+      await runTransaction(db, async (tx) => {
+        const reqRef = doc(db, 'withdrawRequests', req.id);
+        const txRef = candidateTxId ? doc(db, 'transactions', candidateTxId) : null;
+        const [reqSnap, txSnap] = await Promise.all([
+          tx.get(reqRef),
+          txRef ? tx.get(txRef) : Promise.resolve(null),
+        ]);
+
+        if (!reqSnap.exists()) throw new Error('Withdrawal request not found.');
+        if (reqSnap.data().status !== 'Pending') throw new Error('Withdrawal has already been processed.');
+
+        tx.update(reqRef, {
           status: 'Rejected',
-          note: reason,
+          adminNote: reason,
+          reviewedBy: (adminUser.email || 'admin').slice(0, 120),
+          updatedAt: serverTimestamp(),
         });
-      }
-      const notifId = makeId('notif');
-      batch.set(doc(db, 'notifications', notifId), {
-        id: notifId,
-        userId: req.userId,
-        title: 'Withdrawal Rejected',
-        message: `Your ৳${req.amount.toLocaleString()} withdrawal request was rejected: ${reason}`,
-        type: 'withdraw',
-        read: false,
-        targetTab: 'transaction',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        if (txRef && txSnap?.exists() && txSnap.data().status === 'Pending') {
+          tx.update(txRef, {
+            status: 'Rejected',
+            note: reason,
+          });
+        }
+        const notifId = makeId('notif');
+        tx.set(doc(db, 'notifications', notifId), {
+          id: notifId,
+          userId: req.userId,
+          title: 'Withdrawal Rejected',
+          message: `Your ৳${req.amount.toLocaleString()} withdrawal request was rejected: ${reason}`,
+          type: 'withdraw',
+          read: false,
+          targetTab: 'transaction',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        appendAdminLogToTx(
+          tx,
+          'withdrawals',
+          'Rejected Withdrawal',
+          req.id,
+          `Rejected ৳${req.amount.toLocaleString()} for ${req.memberId || req.userId}: ${reason}`
+        );
       });
-      appendAdminLogToBatch(
-        batch,
-        'withdrawals',
-        'Rejected Withdrawal',
-        req.id,
-        `Rejected ৳${req.amount.toLocaleString()} for ${req.memberId || req.userId}: ${reason}`
-      );
-      await batch.commit();
+
       showToast('Withdrawal request rejected.');
       return { ok: true, message: 'Withdrawal rejected.' };
     } catch (err) {
@@ -1083,33 +1169,40 @@ export function AdminProvider({ children, active }: { children: React.ReactNode;
 
   const markInvestmentMatured = async (inv: ActiveInvestment): Promise<AdminActionResult> => {
     if (!isAuthorizedAdmin) return { ok: false, message: 'Unauthorized.' };
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'investments', inv.id), {
-      status: 'Matured',
-      progressPercent: 100,
-      updatedAt: serverTimestamp(),
-    });
-    const notifId = makeId('notif');
-    batch.set(doc(db, 'notifications', notifId), {
-      id: notifId,
-      userId: inv.userId,
-      title: 'Investment Cycle Matured',
-      message: `Your ${inv.planTitle} allocation (৳${inv.investAmount.toLocaleString()}) has reached maturity and is queued for settlement.`,
-      type: 'investment',
-      read: false,
-      targetTab: 'home',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    appendAdminLogToBatch(
-      batch,
-      'investments',
-      'Marked Investment Matured',
-      inv.id,
-      `Marked ${inv.planTitle} (৳${inv.investAmount}) matured for user ${inv.userId}`
-    );
     try {
-      await batch.commit();
+      await runTransaction(db, async (tx) => {
+        const invRef = doc(db, 'investments', inv.id);
+        const invSnap = await tx.get(invRef);
+        if (!invSnap.exists()) throw new Error('Investment not found.');
+        if (invSnap.data().status !== 'Active') {
+          throw new Error('Only Active investments can be marked Matured.');
+        }
+
+        tx.update(invRef, {
+          status: 'Matured',
+          progressPercent: 100,
+          updatedAt: serverTimestamp(),
+        });
+        const notifId = makeId('notif');
+        tx.set(doc(db, 'notifications', notifId), {
+          id: notifId,
+          userId: inv.userId,
+          title: 'Investment Cycle Matured',
+          message: `Your ${inv.planTitle} allocation (৳${inv.investAmount.toLocaleString()}) has reached maturity and is queued for settlement.`,
+          type: 'investment',
+          read: false,
+          targetTab: 'home',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        appendAdminLogToTx(
+          tx,
+          'investments',
+          'Marked Investment Matured',
+          inv.id,
+          `Marked ${inv.planTitle} (৳${inv.investAmount}) matured for user ${inv.userId}`
+        );
+      });
       showToast('Investment marked Matured.');
       return { ok: true, message: 'Matured.' };
     } catch (err) {
@@ -1125,60 +1218,72 @@ export function AdminProvider({ children, active }: { children: React.ReactNode;
     }
 
     try {
-      const userSnap = await getDocFromServer(doc(db, 'users', inv.userId));
-      if (!userSnap.exists()) return { ok: false, message: 'Investor account not found.' };
-      const uData = userSnap.data();
-      const newBalance = Number((Number(uData.walletBalance || 0) + payoutAmount).toFixed(2));
-      const netGain = Math.max(0, Number((payoutAmount - inv.investAmount).toFixed(2)));
-      const newTotalEarnings = Number((Number(uData.totalEarnings || 0) + netGain).toFixed(2));
+      await runTransaction(db, async (tx) => {
+        const invRef = doc(db, 'investments', inv.id);
+        const userRef = doc(db, 'users', inv.userId);
+        const [invSnap, userSnap] = await Promise.all([tx.get(invRef), tx.get(userRef)]);
 
-      const txId = makeId('tx');
-      const notifId = makeId('notif');
-      const batch = writeBatch(db);
+        if (!invSnap.exists()) throw new Error('Investment record not found.');
+        const invData = invSnap.data();
+        if (invData.status === 'Redeemed') throw new Error('Investment has already been settled.');
+        if (!userSnap.exists()) throw new Error('Investor account not found.');
 
-      batch.update(doc(db, 'investments', inv.id), {
-        status: 'Redeemed',
-        progressPercent: 100,
-        updatedAt: serverTimestamp(),
+        const principal = Number(invData.investAmount || inv.investAmount);
+        if (payoutAmount < principal) {
+          throw new Error(`Settlement must be >= principal (৳${principal.toLocaleString()}).`);
+        }
+
+        const uData = userSnap.data();
+        const newBalance = Number((Number(uData.walletBalance || 0) + payoutAmount).toFixed(2));
+        const netGain = Math.max(0, Number((payoutAmount - principal).toFixed(2)));
+        const newTotalEarnings = Number((Number(uData.totalEarnings || 0) + netGain).toFixed(2));
+
+        const txId = makeId('tx');
+        const notifId = makeId('notif');
+
+        tx.update(invRef, {
+          status: 'Redeemed',
+          progressPercent: 100,
+          updatedAt: serverTimestamp(),
+        });
+        tx.update(userRef, {
+          walletBalance: newBalance,
+          totalEarnings: newTotalEarnings,
+          updatedAt: serverTimestamp(),
+        });
+        tx.set(doc(db, 'transactions', txId), {
+          id: txId,
+          userId: inv.userId,
+          reference: `TKI-STL-${Math.floor(10000 + Math.random() * 89999)}`,
+          type: 'profit',
+          title: `${inv.planTitle} Settlement`,
+          method: 'Matured Pool Payout',
+          amount: payoutAmount,
+          isCredit: true,
+          status: 'Completed',
+          note: `Principal ৳${principal.toLocaleString()} + realized variable return ৳${netGain.toLocaleString()}`,
+          relatedDocId: inv.id,
+          createdAt: serverTimestamp(),
+        });
+        tx.set(doc(db, 'notifications', notifId), {
+          id: notifId,
+          userId: inv.userId,
+          title: 'Investment Settled to Wallet',
+          message: `৳${payoutAmount.toLocaleString()} from ${inv.planTitle} has been credited to your wallet.`,
+          type: 'investment',
+          read: false,
+          targetTab: 'transaction',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        appendAdminLogToTx(
+          tx,
+          'investments',
+          'Settled Investment Payout',
+          inv.id,
+          `Settled ৳${payoutAmount.toLocaleString()} (net +৳${netGain.toLocaleString()}) to ${inv.userId}`
+        );
       });
-      batch.update(doc(db, 'users', inv.userId), {
-        walletBalance: newBalance,
-        totalEarnings: newTotalEarnings,
-        updatedAt: serverTimestamp(),
-      });
-      batch.set(doc(db, 'transactions', txId), {
-        id: txId,
-        userId: inv.userId,
-        reference: `TKI-STL-${Math.floor(10000 + Math.random() * 89999)}`,
-        type: 'profit',
-        title: `${inv.planTitle} Settlement`,
-        method: 'Matured Pool Payout',
-        amount: payoutAmount,
-        isCredit: true,
-        status: 'Completed',
-        note: `Principal ৳${inv.investAmount.toLocaleString()} + realized variable return ৳${netGain.toLocaleString()}`,
-        relatedDocId: inv.id,
-        createdAt: serverTimestamp(),
-      });
-      batch.set(doc(db, 'notifications', notifId), {
-        id: notifId,
-        userId: inv.userId,
-        title: 'Investment Settled to Wallet',
-        message: `৳${payoutAmount.toLocaleString()} from ${inv.planTitle} has been credited to your wallet.`,
-        type: 'investment',
-        read: false,
-        targetTab: 'transaction',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      appendAdminLogToBatch(
-        batch,
-        'investments',
-        'Settled Investment Payout',
-        inv.id,
-        `Settled ৳${payoutAmount.toLocaleString()} (net +৳${netGain.toLocaleString()}) to ${inv.userId}`
-      );
-      await batch.commit();
       showToast(`Settled ৳${payoutAmount.toLocaleString()} to user wallet.`);
       return { ok: true, message: 'Settled.' };
     } catch (err) {
@@ -1192,61 +1297,70 @@ export function AdminProvider({ children, active }: { children: React.ReactNode;
     if (!ref.referrerUid) return { ok: false, message: 'Referrer UID missing.' };
 
     try {
-      const userSnap = await getDocFromServer(doc(db, 'users', ref.referrerUid));
-      if (!userSnap.exists()) return { ok: false, message: 'Referrer account not found.' };
-      const uData = userSnap.data();
-      const newBalance = Number((Number(uData.walletBalance || 0) + ref.bonusEarned).toFixed(2));
-      const newBonusTotal = Number((Number(uData.referralBonusTotal || 0) + ref.bonusEarned).toFixed(2));
-      const newTotalEarnings = Number((Number(uData.totalEarnings || 0) + ref.bonusEarned).toFixed(2));
+      const creditedAmount = await runTransaction(db, async (tx) => {
+        const refRef = doc(db, 'referrals', ref.id);
+        const userRef = doc(db, 'users', ref.referrerUid!);
+        const [refSnap, userSnap] = await Promise.all([tx.get(refRef), tx.get(userRef)]);
 
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'referrals', ref.id), {
-        status: 'Credited',
-      });
-      batch.update(doc(db, 'users', ref.referrerUid), {
-        walletBalance: newBalance,
-        referralBonusTotal: newBonusTotal,
-        totalEarnings: newTotalEarnings,
-        updatedAt: serverTimestamp(),
-      });
-      if (ref.bonusEarned > 0) {
-        const txId = makeId('tx');
-        batch.set(doc(db, 'transactions', txId), {
-          id: txId,
-          userId: ref.referrerUid,
-          reference: `TKI-REF-${Math.floor(10000 + Math.random() * 89999)}`,
-          type: 'referral',
-          title: `Referral Bonus · ${ref.name}`,
-          method: 'Referral Program',
-          amount: ref.bonusEarned,
-          isCredit: true,
-          status: 'Completed',
-          note: `Verified referral (${ref.memberId})`,
-          relatedDocId: ref.id,
-          createdAt: serverTimestamp(),
+        if (!refSnap.exists()) throw new Error('Referral record not found.');
+        const refData = refSnap.data();
+        if (refData.status === 'Credited') throw new Error('Referral bonus has already been credited.');
+        if (!userSnap.exists()) throw new Error('Referrer account not found.');
+
+        const bonus = Number(refData.bonusAmount ?? ref.bonusEarned);
+        const uData = userSnap.data();
+        const newBalance = Number((Number(uData.walletBalance || 0) + bonus).toFixed(2));
+        const newBonusTotal = Number((Number(uData.referralBonusTotal || 0) + bonus).toFixed(2));
+        const newTotalEarnings = Number((Number(uData.totalEarnings || 0) + bonus).toFixed(2));
+
+        tx.update(refRef, {
+          status: 'Credited',
         });
-      }
-      const notifId = makeId('notif');
-      batch.set(doc(db, 'notifications', notifId), {
-        id: notifId,
-        userId: ref.referrerUid,
-        title: 'Referral Bonus Credited',
-        message: `You received ৳${ref.bonusEarned.toLocaleString()} for referring ${ref.name} (${ref.memberId}).`,
-        type: 'referral',
-        read: false,
-        targetTab: 'referral',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        tx.update(userRef, {
+          walletBalance: newBalance,
+          referralBonusTotal: newBonusTotal,
+          totalEarnings: newTotalEarnings,
+          updatedAt: serverTimestamp(),
+        });
+        if (bonus > 0) {
+          const txId = makeId('tx');
+          tx.set(doc(db, 'transactions', txId), {
+            id: txId,
+            userId: ref.referrerUid,
+            reference: `TKI-REF-${Math.floor(10000 + Math.random() * 89999)}`,
+            type: 'referral',
+            title: `Referral Bonus · ${ref.name}`,
+            method: 'Referral Program',
+            amount: bonus,
+            isCredit: true,
+            status: 'Completed',
+            note: `Verified referral (${ref.memberId})`,
+            relatedDocId: ref.id,
+            createdAt: serverTimestamp(),
+          });
+        }
+        const notifId = makeId('notif');
+        tx.set(doc(db, 'notifications', notifId), {
+          id: notifId,
+          userId: ref.referrerUid,
+          title: 'Referral Bonus Credited',
+          message: `You received ৳${bonus.toLocaleString()} for referring ${ref.name} (${ref.memberId}).`,
+          type: 'referral',
+          read: false,
+          targetTab: 'referral',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        appendAdminLogToTx(
+          tx,
+          'referrals',
+          'Credited Referral Bonus',
+          ref.id,
+          `Credited ৳${bonus} to referrer ${ref.referrerUid} for ${ref.memberId}`
+        );
+        return bonus;
       });
-      appendAdminLogToBatch(
-        batch,
-        'referrals',
-        'Credited Referral Bonus',
-        ref.id,
-        `Credited ৳${ref.bonusEarned} to referrer ${ref.referrerUid} for ${ref.memberId}`
-      );
-      await batch.commit();
-      showToast(`Credited ৳${ref.bonusEarned} referral bonus!`);
+      showToast(`Credited ৳${creditedAmount} referral bonus!`);
       return { ok: true, message: 'Credited.' };
     } catch (err) {
       return { ok: false, message: err instanceof Error ? err.message : 'Failed to credit referral bonus.' };
@@ -1356,12 +1470,13 @@ export function AdminProvider({ children, active }: { children: React.ReactNode;
 
   const deleteBanner = async (bannerId: string): Promise<AdminActionResult> => {
     if (!isAuthorizedAdmin) return { ok: false, message: 'Unauthorized.' };
+    const logId = makeId('log');
     try {
       await deleteDoc(doc(db, 'banners', bannerId));
-      await setDoc(doc(db, 'adminLogs', makeId('log')), {
-        id: makeId('log'),
+      await setDoc(doc(db, 'adminLogs', logId), {
+        id: logId,
         adminUid: adminUser?.uid || 'admin',
-        adminEmail: adminUser?.email || 'admin@tkinvest.bd',
+        adminEmail: (adminUser?.email || 'admin@tkinvest.bd').slice(0, 120),
         category: 'settings',
         action: 'Deleted Banner',
         targetId: bannerId,
@@ -1441,6 +1556,9 @@ export function AdminProvider({ children, active }: { children: React.ReactNode;
     text: string
   ): Promise<AdminActionResult> => {
     if (!isAuthorizedAdmin) return { ok: false, message: 'Unauthorized.' };
+    if (!ticketUserId || !ticketUserId.trim()) {
+      return { ok: false, message: 'Ticket owner ID is missing.' };
+    }
     const cleanText = text.trim().slice(0, 1000);
     if (!cleanText) return { ok: false, message: 'Enter a reply message.' };
 
