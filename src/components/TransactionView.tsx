@@ -205,7 +205,7 @@ export function TransactionView() {
       {/* Transaction Receipt Modal */}
       {selectedTx && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/55"
           onClick={() => setSelectedTx(null)}
         >
           <div

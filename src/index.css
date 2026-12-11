@@ -7,6 +7,10 @@
     --font-mono: 'JetBrains Mono', monospace;
   }
 
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
+
   body {
     font-family: var(--font-sans);
     background: linear-gradient(180deg, #e8f5fd 0%, #f1faf6 45%, #edf6fb 100%);
@@ -14,6 +18,10 @@
     min-height: 100vh;
     -webkit-font-smoothing: antialiased;
     overflow-x: hidden;
+  }
+
+  button, a, input, select, textarea {
+    touch-action: manipulation;
   }
 
   h1, h2, h3, h4, .font-display {

@@ -197,7 +197,7 @@ export function AuthPages({ asModal = false, onClose, onAdminSuccess }: AuthPage
       </motion.div>
 
       {/* Main Card */}
-      <div className="relative w-full max-w-md rounded-3xl bg-white/95 backdrop-blur-md border border-emerald-200/80 shadow-[0_18px_45px_-12px_rgba(11,36,71,0.22)] overflow-hidden">
+      <div className="relative w-full max-w-md rounded-3xl bg-white border border-emerald-200/80 shadow-[0_18px_45px_-12px_rgba(11,36,71,0.22)] overflow-hidden">
         {/* Top Tab Switcher for Login / Register */}
         <div className="flex items-center gap-1.5 bg-gradient-to-r from-emerald-50 to-sky-50 p-1.5 border-b border-emerald-100">
           <div className="flex-1 grid grid-cols-2 gap-1">
@@ -691,13 +691,13 @@ export function AuthPages({ asModal = false, onClose, onAdminSuccess }: AuthPage
         onClick={(e) => {
           if (e.target === e.currentTarget) onClose?.();
         }}
-        className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+        className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
       >
         <motion.div
           initial={{ opacity: 0, scale: 0.96, y: 12 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.96, y: 12 }}
-          transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+          transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
           className="w-full max-w-md my-auto"
         >
           {cardContent}
@@ -709,11 +709,14 @@ export function AuthPages({ asModal = false, onClose, onAdminSuccess }: AuthPage
   return (
     <div className="min-h-screen flex flex-col items-center justify-center px-3 py-6 sm:py-10 relative overflow-hidden">
       {/* Ambient Tk Invest Sky & Fresh Leaf Background */}
-      <div className="fixed inset-0 pointer-events-none -z-10 overflow-hidden" aria-hidden="true">
-        <div className="absolute -top-24 -left-24 w-96 h-96 rounded-full bg-emerald-200/35 blur-3xl" />
-        <div className="absolute top-12 right-0 w-96 h-96 rounded-full bg-sky-200/40 blur-3xl" />
-        <div className="absolute bottom-10 left-1/3 w-80 h-80 rounded-full bg-lime-200/25 blur-3xl" />
-      </div>
+      <div
+        className="fixed inset-0 pointer-events-none -z-10"
+        aria-hidden="true"
+        style={{
+          backgroundImage:
+            'radial-gradient(circle at 12% 8%, rgba(167, 243, 208, 0.45) 0%, transparent 42%), radial-gradient(circle at 88% 18%, rgba(186, 230, 253, 0.48) 0%, transparent 44%), radial-gradient(circle at 45% 88%, rgba(217, 249, 157, 0.28) 0%, transparent 40%)',
+        }}
+      />
       {cardContent}
     </div>
   );

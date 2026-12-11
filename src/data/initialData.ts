@@ -22,6 +22,30 @@ export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   bankEnabled: true,
 };
 
+export function getDailyEarningBounds(
+  plan: Pick<InvestmentPlan, 'investAmount' | 'estimatedPayoutMin' | 'estimatedPayoutMax' | 'durationDays'>
+): { minDaily: number; maxDaily: number } {
+  const days = Math.max(1, plan.durationDays || 1);
+  const minNet = Math.max(0, (plan.estimatedPayoutMin ?? plan.investAmount) - plan.investAmount);
+  const maxNet = Math.max(minNet, (plan.estimatedPayoutMax ?? plan.investAmount) - plan.investAmount);
+  return {
+    minDaily: Number((minNet / days).toFixed(2)),
+    maxDaily: Number((maxNet / days).toFixed(2)),
+  };
+}
+
+export function formatDailyEarningRange(
+  plan: Pick<InvestmentPlan, 'investAmount' | 'estimatedPayoutMin' | 'estimatedPayoutMax' | 'durationDays'>
+): string {
+  const { minDaily, maxDaily } = getDailyEarningBounds(plan);
+  const fmt = (val: number) =>
+    val >= 100 ? `৳${Math.round(val).toLocaleString()}` : `৳${val.toFixed(2)}`;
+  if (Math.abs(maxDaily - minDaily) < 0.01) {
+    return fmt(minDaily);
+  }
+  return `${fmt(minDaily)}–${fmt(maxDaily)}`;
+}
+
 export const INVESTMENT_PLANS: InvestmentPlan[] = [
   {
     id: 'starter-gold',

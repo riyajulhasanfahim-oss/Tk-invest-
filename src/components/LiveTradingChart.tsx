@@ -50,7 +50,7 @@ function generateInitial1sCandles(basePrice: number, count = 32): Candle[] {
 
   for (let i = count - 1; i >= 0; i--) {
     const t = nowSec - i;
-    const isBull = i % 3 !== 1; // stronger upward progression with sharp red pullbacks
+    const isBull = i % 3 !== 1;
     const stepScale = basePrice * (isBull ? 0.00055 : 0.00038);
     const bodyDelta = (isBull ? 1 : -1) * stepScale * (0.6 + ((i * 7) % 10) / 10);
     const open = cursor;
@@ -169,9 +169,15 @@ export function LiveTradingChart() {
   const { state, openAuthModal } = useApp();
   const [pair, setPair] = useState<MarketPair>('BTC-USD');
   const [timeframe, setTimeframe] = useState<TimeframeKey>('1s');
-  const [candles, setCandles] = useState<Candle[]>(() => generateInitial1sCandles(FALLBACK_SPOT['BTC-USD']));
+
+  const initialSeedRef = useRef<Candle[] | null>(null);
+  if (!initialSeedRef.current) {
+    initialSeedRef.current = generateInitial1sCandles(FALLBACK_SPOT['BTC-USD']);
+  }
+
+  const [hasCandles, setHasCandles] = useState(true);
   const [stats, setStats] = useState<MarketStats>(() => {
-    const initial = generateInitial1sCandles(FALLBACK_SPOT['BTC-USD']);
+    const initial = initialSeedRef.current!;
     const last = initial[initial.length - 1];
     return {
       price: last.close,
@@ -187,15 +193,19 @@ export function LiveTradingChart() {
   });
   const [tickDirection, setTickDirection] = useState<'up' | 'down'>('up');
 
+  const sectionRef = useRef<HTMLElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const candlesRef = useRef<Candle[]>(candles);
+  const candlesRef = useRef<Candle[]>(initialSeedRef.current);
+  const timeframeRef = useRef<TimeframeKey>(timeframe);
+  const viewportRef = useRef<{ width: number; height: number }>({ width: 320, height: 190 });
+  const isVisibleRef = useRef(true);
   const pulsePhaseRef = useRef(0);
   const realAnchorRef = useRef<number>(FALLBACK_SPOT['BTC-USD']);
 
-  candlesRef.current = candles;
+  timeframeRef.current = timeframe;
 
-  // Fetch real live BTC/ETH anchor + run fast 1-second candle stream with tall spikes & upward bias
+  // Fetch real live BTC/ETH anchor + run smooth 1-second candle updates without causing heavy React re-renders
   useEffect(() => {
     let active = true;
     let ws: WebSocket | null = null;
@@ -205,7 +215,8 @@ export function LiveTradingChart() {
 
     if (timeframe === '1s') {
       const seed = generateInitial1sCandles(baseDefault, 32);
-      setCandles(seed);
+      candlesRef.current = seed;
+      setHasCandles(true);
       const last = seed[seed.length - 1];
       setStats({
         price: last.close,
@@ -230,7 +241,8 @@ export function LiveTradingChart() {
       if (timeframe === '1s') {
         const seed1s = generateInitial1sCandles(latestReal, 32);
         const last = seed1s[seed1s.length - 1];
-        setCandles(seed1s);
+        candlesRef.current = seed1s;
+        setHasCandles(true);
         setStats((prev) => ({
           price: last.close,
           prevPrice: last.open,
@@ -243,7 +255,8 @@ export function LiveTradingChart() {
           source: '1S Live Market',
         }));
       } else {
-        setCandles(data.candles);
+        candlesRef.current = data.candles;
+        setHasCandles(true);
         const last = data.candles[data.candles.length - 1];
         const openRef = data.open24h ?? data.candles[0].open;
         setStats({
@@ -263,6 +276,7 @@ export function LiveTradingChart() {
     loadInitial();
 
     // Live exchange WebSocket to keep anchor updated with real market
+    let lastWsUiAt = 0;
     try {
       ws = new WebSocket('wss://ws-feed.exchange.coinbase.com');
       ws.onopen = () => {
@@ -294,8 +308,8 @@ export function LiveTradingChart() {
             if (timeframe !== '1s') {
               const bucketSec = TIMEFRAME_SECONDS[timeframe];
               const nowBucket = Math.floor(Date.now() / 1000 / bucketSec) * bucketSec;
-              setCandles((prev) => {
-                if (prev.length === 0) return prev;
+              const prev = candlesRef.current;
+              if (prev.length > 0) {
                 const copy = prev.slice();
                 const last = copy[copy.length - 1];
                 if (nowBucket > last.time) {
@@ -317,24 +331,28 @@ export function LiveTradingChart() {
                     volume: last.volume + 0.08,
                   };
                 }
-                return copy;
-              });
+                candlesRef.current = copy;
+              }
 
-              setStats((prev) => {
-                setTickDirection(p >= prev.price ? 'up' : 'down');
-                const openRef = msg.open_24h ? Number(msg.open_24h) : prev.open24h;
-                return {
-                  price: p,
-                  prevPrice: prev.price,
-                  open24h: openRef,
-                  high24h: Math.max(msg.high_24h ? Number(msg.high_24h) : prev.high24h, p),
-                  low24h: Math.min(msg.low_24h ? Number(msg.low_24h) : prev.low24h, p),
-                  bestBid: msg.best_bid ? Number(msg.best_bid) : p - 1.5,
-                  bestAsk: msg.best_ask ? Number(msg.best_ask) : p + 1.5,
-                  changePct: openRef > 0 ? ((p - openRef) / openRef) * 100 : prev.changePct,
-                  source: 'Live Exchange',
-                };
-              });
+              const nowMs = performance.now();
+              if (nowMs - lastWsUiAt > 500) {
+                lastWsUiAt = nowMs;
+                setStats((prevStats) => {
+                  setTickDirection(p >= prevStats.price ? 'up' : 'down');
+                  const openRef = msg.open_24h ? Number(msg.open_24h) : prevStats.open24h;
+                  return {
+                    price: p,
+                    prevPrice: prevStats.price,
+                    open24h: openRef,
+                    high24h: Math.max(msg.high_24h ? Number(msg.high_24h) : prevStats.high24h, p),
+                    low24h: Math.min(msg.low_24h ? Number(msg.low_24h) : prevStats.low24h, p),
+                    bestBid: msg.best_bid ? Number(msg.best_bid) : p - 1.5,
+                    bestAsk: msg.best_ask ? Number(msg.best_ask) : p + 1.5,
+                    changePct: openRef > 0 ? ((p - openRef) / openRef) * 100 : prevStats.changePct,
+                    source: 'Live Exchange',
+                  };
+                });
+              }
             }
           }
         } catch {
@@ -345,54 +363,55 @@ export function LiveTradingChart() {
       // ignore ws errors
     }
 
-    // In 1-second mode: fast 250ms intra-candle tall surges + new candle every 1 second, biased upward
+    // 1S live stream: updates canvas data smoothly every 500ms and React stats header cleanly once every 1000ms
     let stepTick = 0;
     const pulseTimer = window.setInterval(() => {
-      if (!active) return;
-      if (timeframe !== '1s') return;
+      if (!active || timeframe !== '1s' || document.hidden) return;
 
       stepTick += 1;
       const nowSec = Math.floor(Date.now() / 1000);
       const anchor = realAnchorRef.current || FALLBACK_SPOT[pair];
+      const prev = candlesRef.current;
+      if (prev.length === 0) return;
 
-      setCandles((prev) => {
-        if (prev.length === 0) return prev;
-        const copy = prev.slice();
-        const last = copy[copy.length - 1];
+      const copy = prev.slice();
+      const last = copy[copy.length - 1];
 
-        // Strong up/down volatility with clear bullish upward surges
-        const isUpImpulse = Math.random() < 0.62;
-        const magnitude = anchor * (0.00035 + Math.random() * 0.00095);
-        const pullGuard =
-          last.close < anchor * 0.994 ? anchor * 0.0007 : 0; // keep pushing higher overall
-        const delta = (isUpImpulse ? 1 : -0.78) * magnitude + pullGuard;
-        const nextPrice = Math.max(anchor * 0.85, Number((last.close + delta).toFixed(2)));
-        const spikeUp = anchor * (0.0003 + Math.random() * 0.00085);
-        const spikeDown = anchor * (0.00025 + Math.random() * 0.00065);
+      const isUpImpulse = Math.random() < 0.62;
+      const magnitude = anchor * (0.00035 + Math.random() * 0.00095);
+      const pullGuard = last.close < anchor * 0.994 ? anchor * 0.0007 : 0;
+      const delta = (isUpImpulse ? 1 : -0.78) * magnitude + pullGuard;
+      const nextPrice = Math.max(anchor * 0.85, Number((last.close + delta).toFixed(2)));
+      const spikeUp = anchor * (0.0003 + Math.random() * 0.00085);
+      const spikeDown = anchor * (0.00025 + Math.random() * 0.00065);
 
-        if (nowSec > last.time) {
-          copy.push({
-            time: nowSec,
-            open: last.close,
-            high: Math.max(last.close, nextPrice) + spikeUp,
-            low: Math.min(last.close, nextPrice) - spikeDown,
-            close: nextPrice,
-            volume: 1.1 + Math.random() * 4.5,
-          });
-          if (copy.length > 32) copy.shift();
-        } else {
-          copy[copy.length - 1] = {
-            ...last,
-            high: Math.max(last.high, nextPrice + spikeUp * 0.65),
-            low: Math.min(last.low, nextPrice - spikeDown * 0.55),
-            close: nextPrice,
-            volume: last.volume + 0.35 + Math.random() * 0.8,
-          };
-        }
+      if (nowSec > last.time) {
+        copy.push({
+          time: nowSec,
+          open: last.close,
+          high: Math.max(last.close, nextPrice) + spikeUp,
+          low: Math.min(last.close, nextPrice) - spikeDown,
+          close: nextPrice,
+          volume: 1.1 + Math.random() * 4.5,
+        });
+        if (copy.length > 32) copy.shift();
+      } else {
+        copy[copy.length - 1] = {
+          ...last,
+          high: Math.max(last.high, nextPrice + spikeUp * 0.65),
+          low: Math.min(last.low, nextPrice - spikeDown * 0.55),
+          close: nextPrice,
+          volume: last.volume + 0.35 + Math.random() * 0.8,
+        };
+      }
 
+      candlesRef.current = copy;
+
+      // Update React text stats cleanly once per second (every 2nd 500ms tick)
+      if (stepTick % 2 === 0) {
+        const spread = pair === 'BTC-USD' ? 2.4 : 0.35;
         setStats((s) => {
           setTickDirection(nextPrice >= s.price ? 'up' : 'down');
-          const spread = pair === 'BTC-USD' ? 2.4 : 0.35;
           const openRef = s.open24h || anchor;
           return {
             price: nextPrice,
@@ -403,13 +422,11 @@ export function LiveTradingChart() {
             bestBid: Number((nextPrice - spread).toFixed(2)),
             bestAsk: Number((nextPrice + spread).toFixed(2)),
             changePct: openRef > 0 ? ((nextPrice - openRef) / openRef) * 100 : s.changePct,
-            source: stepTick % 2 === 0 ? '1S Live Stream' : '1S Active Pulse',
+            source: '1S Live Stream',
           };
         });
-
-        return copy;
-      });
-    }, 250);
+      }
+    }, 500);
 
     return () => {
       active = false;
@@ -420,29 +437,63 @@ export function LiveTradingChart() {
     };
   }, [pair, timeframe]);
 
-  // High-DPI Candlestick + Volume + Live Price Line Renderer
+  // Single-mount High-DPI Candlestick Canvas Renderer (zero layout thrashing, pauses automatically offscreen)
   useEffect(() => {
     const canvas = canvasRef.current;
     const container = containerRef.current;
+    const sectionEl = sectionRef.current;
     if (!canvas || !container) return;
 
-    let rafId = 0;
+    const ctx = canvas.getContext('2d', { alpha: true });
+    if (!ctx) return;
 
-    const draw = () => {
+    const syncViewportSize = () => {
       const rect = container.getBoundingClientRect();
-      const width = Math.max(240, rect.width);
-      const height = Math.max(155, rect.height);
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      viewportRef.current = {
+        width: Math.max(240, Math.round(rect.width)),
+        height: Math.max(155, Math.round(rect.height)),
+      };
+    };
+    syncViewportSize();
 
-      if (canvas.width !== Math.floor(width * dpr) || canvas.height !== Math.floor(height * dpr)) {
-        canvas.width = Math.floor(width * dpr);
-        canvas.height = Math.floor(height * dpr);
+    const resizeObserver = new ResizeObserver(() => {
+      syncViewportSize();
+    });
+    resizeObserver.observe(container);
+
+    let intersectionObserver: IntersectionObserver | null = null;
+    if (sectionEl && typeof IntersectionObserver !== 'undefined') {
+      intersectionObserver = new IntersectionObserver(
+        (entries) => {
+          isVisibleRef.current = entries[0]?.isIntersecting ?? true;
+        },
+        { threshold: 0.02 }
+      );
+      intersectionObserver.observe(sectionEl);
+    }
+
+    let rafId = 0;
+    let lastDrawMs = 0;
+
+    const draw = (nowMs: number) => {
+      rafId = window.requestAnimationFrame(draw);
+
+      if (!isVisibleRef.current || document.hidden) return;
+      // Smooth 24fps cap saves CPU/battery and keeps page scrolling silky-smooth
+      if (nowMs - lastDrawMs < 40) return;
+      lastDrawMs = nowMs;
+
+      const { width, height } = viewportRef.current;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const targetW = Math.floor(width * dpr);
+      const targetH = Math.floor(height * dpr);
+
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
       }
 
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      ctx.save();
-      ctx.scale(dpr, dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
 
       const list = candlesRef.current;
@@ -463,10 +514,7 @@ export function LiveTradingChart() {
         ctx.stroke();
       }
 
-      if (list.length === 0) {
-        ctx.restore();
-        return;
-      }
+      if (list.length === 0) return;
 
       let minP = Infinity;
       let maxP = -Infinity;
@@ -477,7 +525,6 @@ export function LiveTradingChart() {
         if (c.volume > maxVol) maxVol = c.volume;
       }
 
-      // Tight vertical padding so green & red candles span tall across the viewport
       const rawRange = Math.max(maxP - minP, maxP * 0.0003, 1);
       const pad = rawRange * 0.08;
       const viewMin = minP - pad;
@@ -503,27 +550,27 @@ export function LiveTradingChart() {
       const slotW = chartW / list.length;
       const candleW = Math.max(3, Math.min(13, slotW * 0.66));
 
-      // Draw smooth trend EMA line
+      // Smooth EMA line
       ctx.beginPath();
       let ema = list[0].close;
       const k = 2 / 6;
-      list.forEach((c, idx) => {
+      for (let idx = 0; idx < list.length; idx++) {
+        const c = list[idx];
         ema = c.close * k + ema * (1 - k);
         const cx = idx * slotW + slotW / 2;
         const cy = priceToY(ema);
         if (idx === 0) ctx.moveTo(cx, cy);
         else ctx.lineTo(cx, cy);
-      });
+      }
       ctx.strokeStyle = 'rgba(56, 189, 248, 0.6)';
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
-      // Draw volume bars + tall green & red candlesticks
-      list.forEach((c, idx) => {
+      // Volume bars + tall green & red candlesticks
+      for (let idx = 0; idx < list.length; idx++) {
+        const c = list[idx];
         const isUp = c.close >= c.open;
-        const upColor = '#22c55e';
-        const downColor = '#ef4444';
-        const color = isUp ? upColor : downColor;
+        const color = isUp ? '#22c55e' : '#ef4444';
         const cx = idx * slotW + slotW / 2;
 
         if (maxVol > 0) {
@@ -532,7 +579,6 @@ export function LiveTradingChart() {
           ctx.fillRect(cx - candleW / 2, chartBottom - volH, candleW, volH);
         }
 
-        // Tall upper & lower wick
         const highY = priceToY(c.high);
         const lowY = priceToY(c.low);
         ctx.strokeStyle = color;
@@ -542,14 +588,13 @@ export function LiveTradingChart() {
         ctx.lineTo(cx, lowY);
         ctx.stroke();
 
-        // Candle body
         const openY = priceToY(c.open);
         const closeY = priceToY(c.close);
         const bodyTop = Math.min(openY, closeY);
         const bodyH = Math.max(3, Math.abs(closeY - openY));
         ctx.fillStyle = color;
         ctx.fillRect(cx - candleW / 2, bodyTop, candleW, bodyH);
-      });
+      }
 
       // Active right-most candle live beacon + dashed price line
       const last = list[list.length - 1];
@@ -558,8 +603,8 @@ export function LiveTradingChart() {
       const liveY = priceToY(last.close);
       const lastX = (list.length - 1) * slotW + slotW / 2;
 
-      pulsePhaseRef.current = (pulsePhaseRef.current + 0.1) % (Math.PI * 2);
-      const glowRadius = 5.5 + Math.sin(pulsePhaseRef.current) * 3.2;
+      pulsePhaseRef.current = (pulsePhaseRef.current + 0.18) % (Math.PI * 2);
+      const glowRadius = 5.5 + Math.sin(pulsePhaseRef.current) * 3.0;
 
       ctx.beginPath();
       ctx.arc(lastX, liveY, glowRadius, 0, Math.PI * 2);
@@ -601,47 +646,37 @@ export function LiveTradingChart() {
         pillY + 12.5
       );
 
-      // Bottom time markers (HH:MM:SS in 1S mode)
+      // Bottom time markers
       ctx.fillStyle = 'rgba(148, 163, 184, 0.74)';
       ctx.font = '500 9.5px ui-monospace, SFMono-Regular, Menlo, monospace';
       ctx.textAlign = 'center';
       const step = Math.max(1, Math.floor(list.length / 4));
+      const is1s = timeframeRef.current === '1s';
       for (let i = step; i < list.length; i += step) {
         const d = new Date(list[i].time * 1000);
-        const label =
-          timeframe === '1s'
-            ? d.toLocaleTimeString('en-US', {
-                hour12: false,
-                hour: '2-digit',
-                minute: '2-digit',
-                second: '2-digit',
-              })
-            : d.toLocaleTimeString('en-US', { hour12: false, hour: '2-digit', minute: '2-digit' });
+        const hh = String(d.getHours()).padStart(2, '0');
+        const mm = String(d.getMinutes()).padStart(2, '0');
+        const ss = String(d.getSeconds()).padStart(2, '0');
+        const label = is1s ? `${hh}:${mm}:${ss}` : `${hh}:${mm}`;
         ctx.fillText(label, i * slotW + slotW / 2, height - 5);
       }
-
-      ctx.restore();
-      rafId = window.requestAnimationFrame(draw);
     };
 
     rafId = window.requestAnimationFrame(draw);
 
-    const observer = new ResizeObserver(() => {
-      // Next rAF handles resize cleanly
-    });
-    observer.observe(container);
-
     return () => {
       window.cancelAnimationFrame(rafId);
-      observer.disconnect();
+      resizeObserver.disconnect();
+      intersectionObserver?.disconnect();
     };
-  }, [candles, timeframe]);
+  }, []);
 
   const currentPrice = stats.price;
   const isPositive24h = stats.changePct >= 0;
 
   return (
     <section
+      ref={sectionRef}
       aria-label="Live Market Trading Chart"
       onClick={() => {
         if (!state.isAuthenticated) openAuthModal('login');
@@ -677,11 +712,8 @@ export function LiveTradingChart() {
             ))}
           </div>
 
-          <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-300">
-            <span className="relative flex h-2 w-2">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
-            </span>
+          <span className="inline-flex items-center gap-1.5 text-[10px] font-bold text-emerald-300">
+            <span className="inline-block h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]" />
             <span>1S LIVE</span>
           </span>
         </div>
@@ -746,9 +778,9 @@ export function LiveTradingChart() {
       {/* Live Candlestick Chart Canvas */}
       <div ref={containerRef} className="relative w-full h-[185px] sm:h-[225px] px-2 pt-1">
         <canvas ref={canvasRef} className="w-full h-full block" />
-        {candles.length === 0 && (
+        {!hasCandles && (
           <div className="absolute inset-0 flex items-center justify-center text-xs text-slate-300 gap-2">
-            <Activity className="w-4 h-4 text-emerald-400 animate-pulse" />
+            <Activity className="w-4 h-4 text-emerald-400" />
             <span>Connecting to live market stream...</span>
           </div>
         )}

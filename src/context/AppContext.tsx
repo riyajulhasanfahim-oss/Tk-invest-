@@ -402,6 +402,52 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const uid = firebaseUser?.uid || '';
 
+  // Public Dynamic Investment Plans Catalog (live for visitors & signed-in members)
+  useEffect(() => {
+    const unsub = onSnapshot(
+      query(collection(db, 'investmentPlans'), limit(50)),
+      (snap) => {
+        const merged = new Map<string, InvestmentPlan>();
+        INVESTMENT_PLANS.forEach((p) => merged.set(p.id, { ...p, active: true }));
+
+        snap.docs.forEach((docSnap) => {
+          const d = docSnap.data();
+          const planId = String(d.id || docSnap.id);
+          const fallback = merged.get(planId);
+          merged.set(planId, {
+            id: planId,
+            title: String(d.title || fallback?.title || 'Investment Plan'),
+            investAmount: Number(d.investAmount ?? fallback?.investAmount ?? 500),
+            estimatedAnnualReturn: String(d.estimatedAnnualReturn || fallback?.estimatedAnnualReturn || '8%–12% p.a.'),
+            estimatedPayoutMin: Number(d.estimatedPayoutMin ?? fallback?.estimatedPayoutMin ?? 520),
+            estimatedPayoutMax: Number(d.estimatedPayoutMax ?? fallback?.estimatedPayoutMax ?? 540),
+            durationDays: Number(d.durationDays ?? fallback?.durationDays ?? 180),
+            backingAsset: (d.backingAsset || fallback?.backingAsset || 'Gold') as InvestmentPlan['backingAsset'],
+            riskLevel: (d.riskLevel || fallback?.riskLevel || 'Moderate') as InvestmentPlan['riskLevel'],
+            managementFeePercent: Number(d.managementFeePercent ?? fallback?.managementFeePercent ?? 0.75),
+            lockInTerms: String(d.lockInTerms || fallback?.lockInTerms || ''),
+            riskDisclosure: String(d.riskDisclosure || fallback?.riskDisclosure || ''),
+            conditions: Array.isArray(d.conditions) ? d.conditions : (fallback?.conditions || []),
+            image: String(d.image || fallback?.image || '/assets/crops/plan_gold.png'),
+            popular: Boolean(d.popular),
+            active: d.active !== false,
+            termsApproved: Boolean(d.termsApproved ?? true),
+            description: String(d.description || fallback?.description || ''),
+          });
+        });
+
+        const loaded = Array.from(merged.values())
+          .filter((p) => p.active !== false)
+          .sort((a, b) => a.investAmount - b.investAmount);
+        setState((prev) => ({ ...prev, plans: loaded }));
+      },
+      () => {
+        // keep fallback catalog if offline
+      }
+    );
+    return unsub;
+  }, []);
+
   // Live Firestore Listeners gated on authReady && uid
   useEffect(() => {
     if (!state.authReady || !uid) return;
@@ -441,49 +487,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           }));
         },
         (error) => handleFirestoreError(error, OperationType.GET, `users/${uid}`)
-      )
-    );
-
-    // 1b. Dynamic Investment Plans Catalog
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'investmentPlans'), limit(50)),
-        (snap) => {
-          if (snap.empty) {
-            setState((prev) => ({ ...prev, plans: INVESTMENT_PLANS }));
-            return;
-          }
-          const loaded: InvestmentPlan[] = snap.docs
-            .map((docSnap) => {
-              const d = docSnap.data();
-              return {
-                id: d.id,
-                title: d.title,
-                investAmount: Number(d.investAmount),
-                estimatedAnnualReturn: d.estimatedAnnualReturn,
-                estimatedPayoutMin: Number(d.estimatedPayoutMin),
-                estimatedPayoutMax: Number(d.estimatedPayoutMax),
-                durationDays: Number(d.durationDays),
-                backingAsset: d.backingAsset,
-                riskLevel: d.riskLevel,
-                managementFeePercent: Number(d.managementFeePercent),
-                lockInTerms: d.lockInTerms,
-                riskDisclosure: d.riskDisclosure,
-                conditions: Array.isArray(d.conditions) ? d.conditions : [],
-                image: d.image,
-                popular: Boolean(d.popular),
-                active: d.active !== false,
-                termsApproved: Boolean(d.termsApproved),
-                description: d.description,
-              } as InvestmentPlan;
-            })
-            .filter((p) => p.active !== false)
-            .sort((a, b) => a.investAmount - b.investAmount);
-          setState((prev) => ({ ...prev, plans: loaded }));
-        },
-        () => {
-          // keep fallback catalog if unreadable
-        }
       )
     );
 

@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { ASSETS_DATA, INVESTMENT_PLANS } from '../data/initialData';
+import { ASSETS_DATA, INVESTMENT_PLANS, formatDailyEarningRange } from '../data/initialData';
 import { AssetInfo, InvestmentPlan, PaymentMethod } from '../types';
 
 export type ActiveModalType =
@@ -97,7 +97,7 @@ function ModalShell({
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.16 }}
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/50 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-900/55"
       onClick={onClose}
     >
       <motion.div
@@ -803,14 +803,20 @@ export function ActionModals({ modal, onClose, onOpenModal }: ActionModalsProps)
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2.5 text-center">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
               <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100">
-                <p className="text-[11px] text-slate-500">Allocation</p>
+                <p className="text-[11px] text-slate-500">Package Price</p>
                 <p className="font-display font-extrabold text-base text-[#0B2447] tabular-nums">
                   ৳{plan.investAmount.toLocaleString()}
                 </p>
               </div>
               <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200/70">
+                <p className="text-[11px] text-emerald-700">Daily Earning</p>
+                <p className="font-display font-extrabold text-sm text-emerald-700 tabular-nums">
+                  {formatDailyEarningRange(plan)}
+                </p>
+              </div>
+              <div className="p-3 rounded-2xl bg-emerald-50/70 border border-emerald-200/70">
                 <p className="text-[11px] text-emerald-700">Est. Return (Variable)</p>
                 <p className="font-display font-extrabold text-sm text-emerald-700 tabular-nums">
                   ৳{plan.estimatedPayoutMin.toLocaleString()}–৳{plan.estimatedPayoutMax.toLocaleString()}
@@ -930,23 +936,26 @@ export function ActionModals({ modal, onClose, onOpenModal }: ActionModalsProps)
                     <img
                       src={plan.image}
                       alt={plan.title}
+                      decoding="async"
                       className="w-16 h-16 rounded-xl object-cover shrink-0 border border-white shadow-xs"
                     />
                     <div className="min-w-0">
-                      <p className="text-[11px] font-semibold text-emerald-700">
-                        {plan.backingAsset} · {plan.durationDays}d · {plan.riskLevel}
-                      </p>
                       <h3 className="font-display font-bold text-sm text-[#0B2447] truncate">{plan.title}</h3>
-                      <p className="font-display font-extrabold text-xl text-[#0B2447] mt-1 tabular-nums">
+                      <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500 mt-1">
+                        Package Price
+                      </p>
+                      <p className="font-display font-extrabold text-xl text-[#0B2447] tabular-nums leading-tight">
                         ৳{plan.investAmount.toLocaleString()}
                       </p>
                     </div>
                   </div>
-                  <p className="text-[11px] text-slate-600 mt-2 leading-relaxed">{plan.lockInTerms}</p>
-                  <div className="mt-3 pt-3 border-t border-emerald-100 flex items-center justify-between gap-2">
-                    <span className="px-3 py-1 rounded-full bg-emerald-600 text-white text-xs font-bold tabular-nums">
-                      Est. {plan.estimatedAnnualReturn}
+                  <div className="mt-2.5 rounded-xl bg-emerald-50/90 border border-emerald-200/80 px-3 py-1.5 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-emerald-800">Daily Earning</span>
+                    <span className="font-display font-extrabold text-xs text-emerald-700 tabular-nums">
+                      {formatDailyEarningRange(plan)}
                     </span>
+                  </div>
+                  <div className="mt-3 pt-3 border-t border-emerald-100 flex items-center justify-end gap-2">
                     <button
                       type="button"
                       onClick={() => {

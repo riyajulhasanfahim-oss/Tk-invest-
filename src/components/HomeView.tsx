@@ -24,7 +24,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { ASSETS_DATA, INVESTMENT_PLANS } from '../data/initialData';
+import { ASSETS_DATA, INVESTMENT_PLANS, formatDailyEarningRange } from '../data/initialData';
 import { ActiveModalType } from './ActionModals';
 import { LegalDocumentTab, LegalModal } from './LegalModal';
 import { LiveTradingChart } from './LiveTradingChart';
@@ -284,29 +284,28 @@ export function HomeView({ onOpenModal }: HomeViewProps) {
               )}
 
               {/* Left Plan Info */}
-              <div className={`relative z-10 flex flex-col items-start ${plan.popular ? 'pt-2 sm:pt-3' : ''}`}>
-                <p className="font-display font-extrabold text-xl sm:text-[32px] text-[#0B2447] leading-none tabular-nums">
+              <div className={`relative z-10 flex flex-col items-start min-w-0 ${plan.popular ? 'pt-2.5 sm:pt-3.5' : ''}`}>
+                <span className="text-[9px] sm:text-[11px] font-bold uppercase tracking-wide text-slate-500 leading-none">
+                  Package Price
+                </span>
+                <p className="font-display font-extrabold text-xl sm:text-[32px] text-[#0B2447] leading-none mt-0.5 tabular-nums">
                   ৳{plan.investAmount.toLocaleString()}
                 </p>
-                <p className="font-display font-bold text-[10.5px] sm:text-sm text-[#0B2447] mt-0.5 sm:mt-1">
+                <p className="font-display font-bold text-[10.5px] sm:text-sm text-[#0B2447] mt-1 line-clamp-1">
                   {plan.title}
                 </p>
 
                 <div
-                  title="Estimated annual return range — variable and not guaranteed"
-                  className="mt-1.5 sm:mt-2 px-2 sm:px-3.5 py-0.5 sm:py-1 rounded-full bg-gradient-to-r from-[#16a34a] to-[#10b981] text-white font-display font-bold text-[9.5px] sm:text-xs shadow-sm tabular-nums whitespace-nowrap"
+                  title="Estimated variable daily earning — not guaranteed"
+                  className="mt-1.5 sm:mt-2 px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-full bg-gradient-to-r from-[#16a34a] to-[#10b981] text-white font-display font-bold text-[9.5px] sm:text-xs shadow-sm tabular-nums whitespace-nowrap"
                 >
-                  Est. {plan.estimatedAnnualReturn}
+                  Daily Earning: {formatDailyEarningRange(plan)}
                 </div>
-
-                <p className="text-[9px] sm:text-[11px] text-slate-600 font-medium mt-1 whitespace-nowrap">
-                  {plan.durationDays}d · {plan.riskLevel} risk
-                </p>
 
                 <button
                   type="button"
                   onClick={() => onOpenModal({ kind: 'invest', plan })}
-                  className="mt-1.5 sm:mt-2.5 inline-flex items-center gap-1 px-2.5 sm:px-4 py-1 sm:py-1.5 rounded-full bg-white/95 hover:bg-emerald-600 text-[#0B2447] hover:text-white border-[1.5px] sm:border-2 border-[#16a34a] text-[10px] sm:text-xs font-bold shadow-xs active:scale-95 transition-all whitespace-nowrap"
+                  className="mt-2 sm:mt-3 inline-flex items-center gap-1 px-2.5 sm:px-4 py-1 sm:py-1.5 rounded-full bg-white/95 hover:bg-emerald-600 text-[#0B2447] hover:text-white border-[1.5px] sm:border-2 border-[#16a34a] text-[10px] sm:text-xs font-bold shadow-xs active:scale-95 transition-colors whitespace-nowrap"
                 >
                   <span>Terms &amp; Invest</span>
                   <ArrowRight className="w-2.5 h-2.5 sm:w-3.5 sm:h-3.5" />
@@ -318,6 +317,7 @@ export function HomeView({ onOpenModal }: HomeViewProps) {
                 <img
                   src={plan.image}
                   alt={plan.title}
+                  decoding="async"
                   className="w-full h-full object-contain object-right-bottom rounded-2xl"
                   style={{
                     maskImage: 'linear-gradient(to right, transparent 0%, black 24%, black 100%)',
@@ -389,6 +389,8 @@ export function HomeView({ onOpenModal }: HomeViewProps) {
                   <img
                     src={asset.image}
                     alt={asset.name}
+                    loading="lazy"
+                    decoding="async"
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                   />
                 </div>
@@ -421,7 +423,7 @@ export function HomeView({ onOpenModal }: HomeViewProps) {
             aria-hidden="true"
           />
           <div
-            className="hidden sm:block absolute right-10 -bottom-8 w-44 h-24 rounded-full bg-amber-400/80 blur-sm pointer-events-none"
+            className="hidden sm:block absolute right-10 -bottom-8 w-44 h-24 rounded-full bg-amber-300/35 pointer-events-none"
             aria-hidden="true"
           />
 
@@ -429,6 +431,8 @@ export function HomeView({ onOpenModal }: HomeViewProps) {
             <img
               src="/assets/crops/gift_box.png"
               alt="Refer and Earn Gift Box"
+              loading="lazy"
+              decoding="async"
               className="w-14 h-12 sm:w-28 sm:h-20 object-contain rounded-xl shrink-0"
             />
             <div className="min-w-0">
@@ -493,33 +497,37 @@ export function HomeView({ onOpenModal }: HomeViewProps) {
             {morePlans.map((plan) => (
               <div
                 key={plan.id}
-                className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-white via-[#f7fdf9] to-[#e9f7ff] border border-emerald-200/80 shadow-sm hover:shadow-md transition-all p-2.5 sm:p-3.5 flex flex-col justify-between gap-2"
+                className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-white via-[#f7fdf9] to-[#e9f7ff] border border-emerald-200/80 shadow-sm hover:shadow-md transition-shadow p-2.5 sm:p-3.5 flex flex-col justify-between gap-2.5"
               >
                 <div className="flex items-start justify-between gap-1.5">
                   <div className="min-w-0">
-                    <span className="inline-block px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[9px] sm:text-[10px] font-bold">
-                      {plan.backingAsset} · {plan.durationDays}d
-                    </span>
-                    <p className="font-display font-extrabold text-lg sm:text-xl text-[#0B2447] mt-1 tabular-nums leading-none">
+                    <p className="text-[9px] sm:text-[10px] font-bold uppercase tracking-wide text-slate-500">
+                      Package Price
+                    </p>
+                    <p className="font-display font-extrabold text-lg sm:text-xl text-[#0B2447] tabular-nums leading-tight">
                       ৳{plan.investAmount.toLocaleString()}
                     </p>
-                    <p className="font-display font-bold text-[11px] sm:text-xs text-[#0B2447] mt-1 line-clamp-1">
+                    <p className="font-display font-bold text-[11px] sm:text-xs text-[#0B2447] mt-0.5 line-clamp-1">
                       {plan.title}
                     </p>
                   </div>
                   <img
                     src={plan.image}
                     alt={plan.title}
+                    loading="lazy"
+                    decoding="async"
                     className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl object-cover border border-emerald-100 shrink-0"
                   />
                 </div>
 
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-1 text-[9.5px] sm:text-[11px]">
-                    <span className="px-2 py-0.5 rounded-full bg-gradient-to-r from-[#16a34a] to-[#059669] text-white font-bold tabular-nums">
-                      Est. {plan.estimatedAnnualReturn}
-                    </span>
-                    <span className="text-slate-500 font-medium truncate">{plan.riskLevel}</span>
+                <div className="space-y-2">
+                  <div className="rounded-xl bg-emerald-50/90 border border-emerald-200/80 px-2.5 py-1.5">
+                    <p className="text-[9px] sm:text-[10px] font-semibold text-emerald-800 leading-none">
+                      Daily Earning
+                    </p>
+                    <p className="font-display font-extrabold text-xs sm:text-sm text-emerald-700 tabular-nums mt-0.5 truncate">
+                      {formatDailyEarningRange(plan)}
+                    </p>
                   </div>
 
                   <button
@@ -592,16 +600,22 @@ export function HomeView({ onOpenModal }: HomeViewProps) {
             ))}
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
             <div className="rounded-xl bg-white border border-slate-200/80 p-2.5">
-              <p className="text-[10px] text-slate-500 font-medium">Allocation Unit</p>
+              <p className="text-[10px] text-slate-500 font-medium">Package Price</p>
               <p className="font-display font-extrabold text-sm sm:text-base text-[#0B2447] tabular-nums mt-0.5">
                 ৳{selectedEstimatorPlan.investAmount.toLocaleString()}
               </p>
             </div>
+            <div className="rounded-xl bg-emerald-50/90 border border-emerald-200 p-2.5">
+              <p className="text-[10px] text-emerald-800 font-medium">Daily Earning</p>
+              <p className="font-display font-extrabold text-xs sm:text-sm text-emerald-700 tabular-nums mt-0.5">
+                {formatDailyEarningRange(selectedEstimatorPlan)}
+              </p>
+            </div>
             <div className="rounded-xl bg-emerald-50/70 border border-emerald-200 p-2.5">
               <p className="text-[10px] text-emerald-800 font-medium">Est. Maturity Range</p>
-              <p className="font-display font-extrabold text-sm sm:text-base text-emerald-700 tabular-nums mt-0.5">
+              <p className="font-display font-extrabold text-xs sm:text-sm text-emerald-700 tabular-nums mt-0.5">
                 ৳{selectedEstimatorPlan.estimatedPayoutMin.toLocaleString()}–৳
                 {selectedEstimatorPlan.estimatedPayoutMax.toLocaleString()}
               </p>
@@ -612,7 +626,7 @@ export function HomeView({ onOpenModal }: HomeViewProps) {
                 {selectedEstimatorPlan.managementFeePercent}% p.a.
               </p>
             </div>
-            <div className="rounded-xl bg-white border border-slate-200/80 p-2.5">
+            <div className="col-span-2 sm:col-span-1 rounded-xl bg-white border border-slate-200/80 p-2.5">
               <p className="text-[10px] text-slate-500 font-medium">Risk Profile</p>
               <p className="font-display font-extrabold text-xs sm:text-sm text-[#0284c7] mt-1 truncate">
                 {selectedEstimatorPlan.riskLevel}

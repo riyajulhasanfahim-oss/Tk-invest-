@@ -74,12 +74,15 @@ function AppShell({ onOpenAdmin }: { onOpenAdmin: () => void }) {
   return (
     <MotionConfig reducedMotion="user">
       <div className="min-h-screen flex flex-col relative pb-18 sm:pb-24">
-        {/* Subtle sky & fresh leaf ambient background matching the Tk Invest design */}
-        <div className="fixed inset-0 pointer-events-none -z-10 overflow-hidden" aria-hidden="true">
-          <div className="absolute -top-24 -left-24 w-96 h-96 rounded-full bg-emerald-200/30 blur-3xl" />
-          <div className="absolute top-12 right-0 w-96 h-96 rounded-full bg-sky-200/35 blur-3xl" />
-          <div className="absolute bottom-20 left-1/3 w-80 h-80 rounded-full bg-lime-200/20 blur-3xl" />
-        </div>
+        {/* Subtle sky & fresh leaf ambient background matching the Tk Invest design (GPU-free radial gradient) */}
+        <div
+          className="fixed inset-0 pointer-events-none -z-10"
+          aria-hidden="true"
+          style={{
+            backgroundImage:
+              'radial-gradient(circle at 12% 8%, rgba(167, 243, 208, 0.42) 0%, transparent 42%), radial-gradient(circle at 88% 18%, rgba(186, 230, 253, 0.45) 0%, transparent 44%), radial-gradient(circle at 45% 88%, rgba(217, 249, 157, 0.25) 0%, transparent 40%)',
+          }}
+        />
 
         <Header
           onOpenWallet={() => handleOpenModal({ kind: 'wallet' })}

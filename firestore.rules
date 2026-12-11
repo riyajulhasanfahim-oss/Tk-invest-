@@ -180,7 +180,7 @@ service cloud.firestore {
         && data.estimatedAnnualReturn is string && data.estimatedAnnualReturn.size() >= 2 && data.estimatedAnnualReturn.size() <= 40
         && data.estimatedPayoutMin is number && data.estimatedPayoutMin >= data.investAmount
         && data.estimatedPayoutMax is number && data.estimatedPayoutMax >= data.estimatedPayoutMin
-        && data.durationDays is number && data.durationDays >= 30 && data.durationDays <= 730
+        && data.durationDays is number && data.durationDays >= 1 && data.durationDays <= 1095
         && data.backingAsset in ['Gold', 'Silver', 'Land', 'Flat']
         && data.riskLevel in ['Low–Moderate', 'Moderate', 'Moderate–High']
         && data.managementFeePercent is number && data.managementFeePercent >= 0 && data.managementFeePercent <= 5
@@ -242,7 +242,7 @@ service cloud.firestore {
         && data.investAmount is number && data.investAmount >= 100 && data.investAmount <= 500000
         && data.estimatedReturnMin is number && data.estimatedReturnMin >= data.investAmount
         && data.estimatedReturnMax is number && data.estimatedReturnMax >= data.estimatedReturnMin
-        && data.durationDays is number && data.durationDays >= 30 && data.durationDays <= 730
+        && data.durationDays is number && data.durationDays >= 1 && data.durationDays <= 1095
         && data.managementFeePercent is number && data.managementFeePercent >= 0 && data.managementFeePercent <= 5
         && data.termsAccepted == true
         && data.startDate is string && data.startDate.size() >= 4 && data.startDate.size() <= 40
@@ -560,9 +560,9 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Investment Plans Catalog (Signed-in read; Admin manage)
+    // Investment Plans Catalog (Public read for non-PII catalog; Admin manage)
     match /investmentPlans/{planId} {
-      allow get, list: if isSignedIn();
+      allow get, list: if true;
       allow create: if isValidId(planId)
         && isAdmin()
         && isValidInvestmentPlanDoc(incoming())

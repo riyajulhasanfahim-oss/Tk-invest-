@@ -11,6 +11,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocFromServer,
   getDocs,
   limit,
@@ -1092,6 +1093,10 @@ export function AdminProvider({ children, active }: { children: React.ReactNode;
       return { ok: false, message: 'Estimated payout range must be >= principal amount.' };
     }
 
+    if (plan.durationDays < 1 || plan.durationDays > 1095) {
+      return { ok: false, message: 'Duration must be between 1 and 1095 days.' };
+    }
+
     const cleanId = (isNew
       ? plan.id.trim().toLowerCase().replace(/[^a-z0-9-]/g, '-') || makeId('plan')
       : plan.id
@@ -1119,23 +1124,25 @@ export function AdminProvider({ children, active }: { children: React.ReactNode;
       updatedAt: serverTimestamp(),
     };
 
-    const batch = writeBatch(db);
-    if (isNew) {
-      batch.set(doc(db, 'investmentPlans', cleanId), {
-        ...payload,
-        createdAt: serverTimestamp(),
-      });
-    } else {
-      batch.update(doc(db, 'investmentPlans', cleanId), payload);
-    }
-    appendAdminLogToBatch(
-      batch,
-      'investments',
-      isNew ? 'Created Investment Plan' : 'Updated Investment Plan',
-      cleanId,
-      `${payload.title} (৳${payload.investAmount}, ${payload.durationDays}d, ${payload.estimatedAnnualReturn})`
-    );
     try {
+      const planRef = doc(db, 'investmentPlans', cleanId);
+      const existingSnap = await getDoc(planRef);
+      const batch = writeBatch(db);
+      if (isNew || !existingSnap.exists()) {
+        batch.set(planRef, {
+          ...payload,
+          createdAt: serverTimestamp(),
+        });
+      } else {
+        batch.update(planRef, payload);
+      }
+      appendAdminLogToBatch(
+        batch,
+        'investments',
+        isNew ? 'Created Investment Plan' : 'Updated Investment Plan',
+        cleanId,
+        `${payload.title} (৳${payload.investAmount}, ${payload.durationDays}d, ${payload.estimatedAnnualReturn})`
+      );
       await batch.commit();
       showToast(`${isNew ? 'Created' : 'Updated'} plan "${payload.title}".`);
       return { ok: true, message: 'Plan saved.' };
@@ -1146,19 +1153,46 @@ export function AdminProvider({ children, active }: { children: React.ReactNode;
 
   const togglePlanActive = async (plan: InvestmentPlan, activeVal: boolean): Promise<AdminActionResult> => {
     if (!isAuthorizedAdmin) return { ok: false, message: 'Unauthorized.' };
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'investmentPlans', plan.id), {
-      active: activeVal,
-      updatedAt: serverTimestamp(),
-    });
-    appendAdminLogToBatch(
-      batch,
-      'investments',
-      activeVal ? 'Activated Plan' : 'Deactivated Plan',
-      plan.id,
-      `${plan.title} set to active=${String(activeVal)}`
-    );
     try {
+      const planRef = doc(db, 'investmentPlans', plan.id);
+      const existingSnap = await getDoc(planRef);
+      const batch = writeBatch(db);
+      if (!existingSnap.exists()) {
+        batch.set(planRef, {
+          id: plan.id,
+          title: plan.title,
+          investAmount: Number(plan.investAmount),
+          estimatedAnnualReturn: plan.estimatedAnnualReturn,
+          estimatedPayoutMin: Number(plan.estimatedPayoutMin),
+          estimatedPayoutMax: Number(plan.estimatedPayoutMax),
+          durationDays: Number(plan.durationDays),
+          backingAsset: plan.backingAsset,
+          riskLevel: plan.riskLevel,
+          managementFeePercent: Number(plan.managementFeePercent),
+          lockInTerms: plan.lockInTerms,
+          riskDisclosure: plan.riskDisclosure,
+          conditions: Array.isArray(plan.conditions) && plan.conditions.length > 0 ? plan.conditions : ['Standard asset custody terms apply'],
+          image: plan.image,
+          popular: Boolean(plan.popular),
+          active: activeVal,
+          termsApproved: true,
+          description: plan.description,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.update(planRef, {
+          active: activeVal,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      appendAdminLogToBatch(
+        batch,
+        'investments',
+        activeVal ? 'Activated Plan' : 'Deactivated Plan',
+        plan.id,
+        `${plan.title} set to active=${String(activeVal)}`
+      );
       await batch.commit();
       showToast(`${plan.title} ${activeVal ? 'activated' : 'deactivated'}.`);
       return { ok: true, message: 'Updated.' };

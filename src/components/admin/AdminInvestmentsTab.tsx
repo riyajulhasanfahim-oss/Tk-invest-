@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  CalendarClock,
   CheckCircle2,
   Coins,
   Edit3,
@@ -11,9 +12,15 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  TrendingUp,
   X,
 } from 'lucide-react';
 import { useAdmin } from '../../context/AdminContext';
+import {
+  INVESTMENT_PLANS,
+  formatDailyEarningRange,
+  getDailyEarningBounds,
+} from '../../data/initialData';
 import { ActiveInvestment, InvestmentPlan, RiskLevel } from '../../types';
 
 const PLAN_IMAGE_OPTIONS = [
@@ -29,7 +36,7 @@ const EMPTY_PLAN_FORM: InvestmentPlan = {
   id: '',
   title: '',
   investAmount: 1000,
-  estimatedAnnualReturn: '9%–13% p.a.',
+  estimatedAnnualReturn: '9.0%–13.0% p.a.',
   estimatedPayoutMin: 1045,
   estimatedPayoutMax: 1065,
   durationDays: 180,
@@ -51,6 +58,16 @@ const EMPTY_PLAN_FORM: InvestmentPlan = {
   description: 'Transparent variable-yield asset pool backed by audited reserves.',
 };
 
+function computeAnnualReturnLabel(investAmount: number, dailyMin: number, dailyMax: number): string {
+  const safePrincipal = Math.max(1, investAmount);
+  const minPct = Number((((Math.max(0, dailyMin) * 365) / safePrincipal) * 100).toFixed(1));
+  const maxPct = Number((((Math.max(dailyMin, dailyMax) * 365) / safePrincipal) * 100).toFixed(1));
+  if (Math.abs(maxPct - minPct) < 0.05) {
+    return `${minPct}% p.a.`.slice(0, 40);
+  }
+  return `${minPct}%–${maxPct}% p.a.`.slice(0, 40);
+}
+
 export function AdminInvestmentsTab() {
   const {
     plans,
@@ -67,6 +84,8 @@ export function AdminInvestmentsTab() {
   const [planModalOpen, setPlanModalOpen] = useState(false);
   const [isNewPlan, setIsNewPlan] = useState(true);
   const [planForm, setPlanForm] = useState<InvestmentPlan>(EMPTY_PLAN_FORM);
+  const [dailyMinInput, setDailyMinInput] = useState('0.25');
+  const [dailyMaxInput, setDailyMaxInput] = useState('0.36');
   const [conditionsText, setConditionsText] = useState(EMPTY_PLAN_FORM.conditions.join('\n'));
   const [planError, setPlanError] = useState('');
   const [savingPlan, setSavingPlan] = useState(false);
@@ -78,6 +97,20 @@ export function AdminInvestmentsTab() {
   const [settleTarget, setSettleTarget] = useState<ActiveInvestment | null>(null);
   const [settleAmount, setSettleAmount] = useState('');
   const [settleError, setSettleError] = useState('');
+
+  // Merge Firestore plans with default catalog so every package is immediately customizable
+  const firestoreIds = useMemo(() => new Set(plans.map((p) => p.id)), [plans]);
+  const mergedPlans = useMemo(() => {
+    const byId = new Map<string, InvestmentPlan>();
+    INVESTMENT_PLANS.forEach((p) => byId.set(p.id, { ...p, active: true, termsApproved: true }));
+    plans.forEach((p) => byId.set(p.id, p));
+    return Array.from(byId.values()).sort((a, b) => a.investAmount - b.investAmount);
+  }, [plans]);
+
+  const unseededDefaultsCount = useMemo(
+    () => INVESTMENT_PLANS.filter((p) => !firestoreIds.has(p.id)).length,
+    [firestoreIds]
+  );
 
   const userLookup = useMemo(() => {
     const map = new Map<string, { name: string; memberId: string }>();
@@ -102,7 +135,11 @@ export function AdminInvestmentsTab() {
 
   const openCreatePlan = () => {
     setIsNewPlan(true);
-    setPlanForm({ ...EMPTY_PLAN_FORM, id: `pool-${Date.now().toString().slice(-5)}` });
+    const base = { ...EMPTY_PLAN_FORM, id: `pool-${Date.now().toString().slice(-5)}` };
+    const bounds = getDailyEarningBounds(base);
+    setPlanForm(base);
+    setDailyMinInput(String(bounds.minDaily));
+    setDailyMaxInput(String(bounds.maxDaily));
     setConditionsText(EMPTY_PLAN_FORM.conditions.join('\n'));
     setPlanError('');
     setPlanModalOpen(true);
@@ -110,10 +147,61 @@ export function AdminInvestmentsTab() {
 
   const openEditPlan = (p: InvestmentPlan) => {
     setIsNewPlan(false);
-    setPlanForm({ ...p, active: p.active !== false, termsApproved: p.termsApproved !== false });
+    const normalized = { ...p, active: p.active !== false, termsApproved: true };
+    const bounds = getDailyEarningBounds(normalized);
+    setPlanForm(normalized);
+    setDailyMinInput(String(bounds.minDaily));
+    setDailyMaxInput(String(bounds.maxDaily));
     setConditionsText((p.conditions || []).join('\n'));
     setPlanError('');
     setPlanModalOpen(true);
+  };
+
+  // Sync Package Price, Duration, Daily Earning Min & Max -> Maturity Payout & Annual Rate
+  const updatePricingAndDaily = (
+    nextAmount: number,
+    nextDays: number,
+    nextDailyMinStr: string,
+    nextDailyMaxStr: string
+  ) => {
+    setDailyMinInput(nextDailyMinStr);
+    setDailyMaxInput(nextDailyMaxStr);
+
+    const safeAmount = Math.max(0, Number.isFinite(nextAmount) ? nextAmount : 0);
+    const safeDays = Math.max(1, Number.isFinite(nextDays) ? Math.round(nextDays) : 1);
+    const parsedMin = Math.max(0, Number(nextDailyMinStr) || 0);
+    const parsedMax = Math.max(parsedMin, Number(nextDailyMaxStr) || 0);
+
+    const payoutMin = Number((safeAmount + parsedMin * safeDays).toFixed(2));
+    const payoutMax = Number((safeAmount + parsedMax * safeDays).toFixed(2));
+    const annualLabel = computeAnnualReturnLabel(safeAmount, parsedMin, parsedMax);
+
+    setPlanForm((prev) => ({
+      ...prev,
+      investAmount: nextAmount,
+      durationDays: nextDays,
+      estimatedPayoutMin: payoutMin,
+      estimatedPayoutMax: payoutMax,
+      estimatedAnnualReturn: annualLabel,
+    }));
+  };
+
+  // Reverse-sync when Admin edits Total Payout Min / Max directly
+  const updatePayoutRangeDirectly = (nextMin: number, nextMax: number) => {
+    const safeDays = Math.max(1, planForm.durationDays || 1);
+    const safeAmount = Math.max(0, planForm.investAmount || 0);
+    const minNet = Math.max(0, nextMin - safeAmount);
+    const maxNet = Math.max(minNet, nextMax - safeAmount);
+    const dMin = Number((minNet / safeDays).toFixed(2));
+    const dMax = Number((maxNet / safeDays).toFixed(2));
+    setDailyMinInput(String(dMin));
+    setDailyMaxInput(String(dMax));
+    setPlanForm((prev) => ({
+      ...prev,
+      estimatedPayoutMin: nextMin,
+      estimatedPayoutMax: nextMax,
+      estimatedAnnualReturn: computeAnnualReturnLabel(safeAmount, dMin, dMax),
+    }));
   };
 
   const handleSavePlan = async (e: React.FormEvent) => {
@@ -133,16 +221,21 @@ export function AdminInvestmentsTab() {
       setPlanError('You must confirm that returns and risk disclosures follow legally approved variable terms.');
       return;
     }
-    if (planForm.investAmount < 100 || planForm.investAmount > 500000) {
-      setPlanError('Investment amount must be between ৳100 and ৳500,000.');
+    if (!Number.isFinite(planForm.investAmount) || planForm.investAmount < 100 || planForm.investAmount > 500000) {
+      setPlanError('Package price must be between ৳100 and ৳500,000.');
       return;
     }
-    if (planForm.estimatedPayoutMin < planForm.investAmount || planForm.estimatedPayoutMax < planForm.estimatedPayoutMin) {
-      setPlanError('Estimated payout minimum and maximum must be >= principal amount.');
+    if (!Number.isFinite(planForm.durationDays) || planForm.durationDays < 1 || planForm.durationDays > 1095) {
+      setPlanError('Package duration must be between 1 and 1,095 days.');
       return;
     }
-    if (planForm.durationDays < 30 || planForm.durationDays > 730) {
-      setPlanError('Duration must be between 30 and 730 days.');
+    if (
+      !Number.isFinite(planForm.estimatedPayoutMin) ||
+      !Number.isFinite(planForm.estimatedPayoutMax) ||
+      planForm.estimatedPayoutMin < planForm.investAmount ||
+      planForm.estimatedPayoutMax < planForm.estimatedPayoutMin
+    ) {
+      setPlanError('Daily earning cannot be negative and max daily earning must be >= min daily earning.');
       return;
     }
     if (planForm.managementFeePercent < 0 || planForm.managementFeePercent > 5) {
@@ -216,7 +309,7 @@ export function AdminInvestmentsTab() {
             }`}
           >
             <Layers className="w-3.5 h-3.5" />
-            <span>Investment Plans ({plans.length})</span>
+            <span>Packages ({mergedPlans.length})</span>
           </button>
           <button
             type="button"
@@ -234,133 +327,129 @@ export function AdminInvestmentsTab() {
 
         {section === 'plans' && (
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={syncingDefaults}
-              onClick={handleSeedDefaults}
-              className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60"
-            >
-              {syncingDefaults ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-              <span>Sync Default Catalog</span>
-            </button>
+            {unseededDefaultsCount > 0 && (
+              <button
+                type="button"
+                disabled={syncingDefaults}
+                onClick={handleSeedDefaults}
+                className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60"
+              >
+                {syncingDefaults ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                <span>Sync Missing ({unseededDefaultsCount})</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={openCreatePlan}
               className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>Create Plan</span>
+              <span>Create Package</span>
             </button>
           </div>
         )}
       </div>
 
       {section === 'plans' ? (
-        <div className="space-y-3">
-          {plans.length === 0 ? (
-            <div className="bg-white rounded-2xl border border-slate-200/80 p-8 text-center space-y-3">
-              <p className="text-sm font-bold text-[#0B2447]">No Firestore plans configured yet</p>
-              <p className="text-xs text-slate-500 max-w-md mx-auto">
-                Click &ldquo;Sync Default Catalog&rdquo; to publish the 6 default compliant plans into Firestore so you can edit, activate, or deactivate them live.
-              </p>
-              <button
-                type="button"
-                disabled={syncingDefaults}
-                onClick={handleSeedDefaults}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+          {mergedPlans.map((plan) => {
+            const isActive = plan.active !== false;
+            const isInFirestore = firestoreIds.has(plan.id);
+            return (
+              <div
+                key={plan.id}
+                className={`bg-white rounded-2xl border shadow-xs p-4 flex flex-col justify-between gap-3 ${
+                  isActive ? 'border-slate-200/80' : 'border-slate-200 opacity-70 bg-slate-50'
+                }`}
               >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>Sync Default Plans Now</span>
-              </button>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
-              {plans.map((plan) => {
-                const isActive = plan.active !== false;
-                return (
-                  <div
-                    key={plan.id}
-                    className={`bg-white rounded-2xl border shadow-xs p-4 flex flex-col justify-between gap-3 ${
-                      isActive ? 'border-slate-200/80' : 'border-slate-200 opacity-70 bg-slate-50'
-                    }`}
-                  >
-                    <div className="space-y-2.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-3 min-w-0">
-                          <img
-                            src={plan.image}
-                            alt={plan.title}
-                            className="w-12 h-12 rounded-xl object-cover border border-slate-200 shrink-0"
-                          />
-                          <div className="min-w-0">
-                            <p className="text-[11px] font-bold text-emerald-700">
-                              {plan.backingAsset} · {plan.durationDays}d · {plan.managementFeePercent}% fee
-                            </p>
-                            <h3 className="font-display font-bold text-sm text-[#0B2447] truncate">{plan.title}</h3>
-                            <p className="font-mono text-[10px] text-slate-400">{plan.id}</p>
-                          </div>
+                <div className="space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <img
+                        src={plan.image}
+                        alt={plan.title}
+                        decoding="async"
+                        className="w-12 h-12 rounded-xl object-cover border border-slate-200 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[10px] font-bold text-emerald-700">
+                            {plan.backingAsset}
+                          </span>
+                          <span className="text-[10px] text-slate-300">•</span>
+                          <span className="text-[10px] font-semibold text-slate-500">
+                            {isInFirestore ? 'Saved in DB' : 'Default'}
+                          </span>
                         </div>
-                        <span
-                          className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
-                            isActive ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
-                          }`}
-                        >
-                          {isActive ? 'Active' : 'Inactive'}
-                        </span>
+                        <h3 className="font-display font-bold text-sm text-[#0B2447] truncate">{plan.title}</h3>
+                        <p className="font-mono text-[10px] text-slate-400 truncate">{plan.id}</p>
                       </div>
-
-                      <div className="grid grid-cols-2 gap-2 text-xs bg-slate-50 rounded-xl p-2.5 border border-slate-100">
-                        <div>
-                          <p className="text-[10px] text-slate-500">Allocation</p>
-                          <p className="font-bold text-[#0B2447] tabular-nums">৳{plan.investAmount.toLocaleString()}</p>
-                        </div>
-                        <div>
-                          <p className="text-[10px] text-slate-500">Est. Return (Variable)</p>
-                          <p className="font-bold text-emerald-700 tabular-nums">{plan.estimatedAnnualReturn}</p>
-                        </div>
-                        <div>
-                          <p className="text-[10px] text-slate-500">Est. Payout Range</p>
-                          <p className="font-semibold text-slate-700 tabular-nums">
-                            ৳{plan.estimatedPayoutMin.toLocaleString()}–৳{plan.estimatedPayoutMax.toLocaleString()}
-                          </p>
-                        </div>
-                        <div>
-                          <p className="text-[10px] text-slate-500">Risk Level</p>
-                          <p className="font-semibold text-slate-700">{plan.riskLevel}</p>
-                        </div>
-                      </div>
-
-                      <p className="text-[11px] text-slate-600 line-clamp-2">{plan.riskDisclosure}</p>
                     </div>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${
+                        isActive ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
+                      }`}
+                    >
+                      {isActive ? 'Active' : 'Inactive'}
+                    </span>
+                  </div>
 
-                    <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
-                      <button
-                        type="button"
-                        onClick={() => openEditPlan(plan)}
-                        className="flex-1 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold inline-flex items-center justify-center gap-1"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" />
-                        <span>Edit</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busyId === plan.id}
-                        onClick={() => handleToggleActive(plan)}
-                        className={`flex-1 py-2 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1 disabled:opacity-50 ${
-                          isActive
-                            ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200'
-                            : 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                        }`}
-                      >
-                        <Power className="w-3.5 h-3.5" />
-                        <span>{isActive ? 'Deactivate' : 'Activate'}</span>
-                      </button>
+                  {/* Highlighted Price, Daily Earning & Duration Summary */}
+                  <div className="grid grid-cols-3 gap-2 text-xs bg-gradient-to-br from-slate-50 to-emerald-50/40 rounded-xl p-2.5 border border-slate-200/70">
+                    <div>
+                      <p className="text-[10px] text-slate-500 font-medium">Package Price</p>
+                      <p className="font-display font-extrabold text-[#0B2447] tabular-nums mt-0.5">
+                        ৳{plan.investAmount.toLocaleString()}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-emerald-800 font-medium">Daily Earning</p>
+                      <p className="font-display font-extrabold text-emerald-700 tabular-nums mt-0.5 truncate">
+                        {formatDailyEarningRange(plan)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-sky-800 font-medium">Duration</p>
+                      <p className="font-display font-extrabold text-[#0284c7] tabular-nums mt-0.5">
+                        {plan.durationDays} Days
+                      </p>
                     </div>
                   </div>
-                );
-              })}
-            </div>
-          )}
+
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 px-1">
+                    <span>
+                      Maturity: <strong className="text-slate-700 tabular-nums">৳{plan.estimatedPayoutMin.toLocaleString()}–৳{plan.estimatedPayoutMax.toLocaleString()}</strong>
+                    </span>
+                    <span className="tabular-nums">{plan.estimatedAnnualReturn}</span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => openEditPlan(plan)}
+                    className="flex-1 py-2 px-2.5 rounded-xl bg-[#0B2447] hover:bg-[#143769] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>Customize Plan</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyId === plan.id}
+                    onClick={() => handleToggleActive(plan)}
+                    className={`py-2 px-3 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1 disabled:opacity-50 ${
+                      isActive
+                        ? 'bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200'
+                        : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                    }`}
+                  >
+                    <Power className="w-3.5 h-3.5" />
+                    <span>{isActive ? 'Pause' : 'Activate'}</span>
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </div>
       ) : (
         <div className="space-y-3">
@@ -492,10 +581,10 @@ export function AdminInvestmentsTab() {
         </div>
       )}
 
-      {/* Create / Edit Plan Modal */}
+      {/* Create / Customize Plan Modal */}
       {planModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/55"
           onClick={() => setPlanModalOpen(false)}
         >
           <div
@@ -505,10 +594,10 @@ export function AdminInvestmentsTab() {
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
               <div>
                 <h3 className="font-display font-bold text-base text-[#0B2447]">
-                  {isNewPlan ? 'Create Investment Plan' : `Edit Plan · ${planForm.title}`}
+                  {isNewPlan ? 'Create Investment Package' : `Customize · ${planForm.title}`}
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  Configure legally compliant variable-return estimates and risk disclosures
+                  Set Package Price, Daily Earning, and Duration (syncs live to user dashboard)
                 </p>
               </div>
               <button
@@ -521,9 +610,116 @@ export function AdminInvestmentsTab() {
             </div>
 
             <form onSubmit={handleSavePlan} className="p-5 overflow-y-auto space-y-3.5 text-xs">
+              {/* Primary Package Price, Daily Earning & Duration Controls */}
+              <div className="p-3.5 rounded-2xl bg-gradient-to-br from-emerald-50/90 via-white to-sky-50/80 border border-emerald-200 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-display font-bold text-xs text-[#0B2447] flex items-center gap-1.5">
+                    <TrendingUp className="w-4 h-4 text-emerald-600" />
+                    Package Price, Daily Earning &amp; Duration
+                  </span>
+                  <span className="text-[10px] font-bold text-emerald-700 tabular-nums">
+                    {planForm.estimatedAnnualReturn}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1">Package Price (৳)</label>
+                    <input
+                      type="number"
+                      min={100}
+                      max={500000}
+                      required
+                      value={planForm.investAmount}
+                      onChange={(e) =>
+                        updatePricingAndDaily(
+                          Number(e.target.value),
+                          planForm.durationDays,
+                          dailyMinInput,
+                          dailyMaxInput
+                        )
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-emerald-300 bg-white font-display font-extrabold text-[#0B2447] tabular-nums outline-none focus:border-emerald-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-slate-700 mb-1 flex items-center gap-1">
+                      <CalendarClock className="w-3 h-3 text-sky-600" />
+                      Duration (Days)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={1095}
+                      required
+                      value={planForm.durationDays}
+                      onChange={(e) =>
+                        updatePricingAndDaily(
+                          planForm.investAmount,
+                          Number(e.target.value),
+                          dailyMinInput,
+                          dailyMaxInput
+                        )
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-sky-300 bg-white font-display font-extrabold text-[#0284c7] tabular-nums outline-none focus:border-sky-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-emerald-800 mb-1">Daily Earning Min (৳)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      required
+                      value={dailyMinInput}
+                      onChange={(e) =>
+                        updatePricingAndDaily(
+                          planForm.investAmount,
+                          planForm.durationDays,
+                          e.target.value,
+                          dailyMaxInput
+                        )
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-emerald-300 bg-white font-display font-extrabold text-emerald-700 tabular-nums outline-none focus:border-emerald-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-bold text-emerald-800 mb-1">Daily Earning Max (৳)</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      required
+                      value={dailyMaxInput}
+                      onChange={(e) =>
+                        updatePricingAndDaily(
+                          planForm.investAmount,
+                          planForm.durationDays,
+                          dailyMinInput,
+                          e.target.value
+                        )
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-emerald-300 bg-white font-display font-extrabold text-emerald-700 tabular-nums outline-none focus:border-emerald-600"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/90 border border-emerald-100 text-[11px]">
+                  <span className="text-slate-600">
+                    Computed Maturity Payout ({planForm.durationDays}d):{' '}
+                    <strong className="text-[#0B2447] tabular-nums">
+                      ৳{planForm.estimatedPayoutMin.toLocaleString()}–৳{planForm.estimatedPayoutMax.toLocaleString()}
+                    </strong>
+                  </span>
+                  <span className="text-emerald-700 font-bold tabular-nums">
+                    Card Display: {formatDailyEarningRange(planForm)}
+                  </span>
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Plan Title *</label>
+                  <label className="block font-semibold text-slate-700 mb-1">Package Title *</label>
                   <input
                     type="text"
                     required
@@ -546,58 +742,37 @@ export function AdminInvestmentsTab() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Amount (৳)</label>
+                  <label className="block font-semibold text-slate-700 mb-1">Total Payout Min (৳)</label>
                   <input
                     type="number"
-                    min={100}
-                    max={500000}
-                    required
-                    value={planForm.investAmount}
-                    onChange={(e) => setPlanForm((p) => ({ ...p, investAmount: Number(e.target.value) }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold tabular-nums outline-none focus:border-emerald-500"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Days (30–730)</label>
-                  <input
-                    type="number"
-                    min={30}
-                    max={730}
-                    required
-                    value={planForm.durationDays}
-                    onChange={(e) => setPlanForm((p) => ({ ...p, durationDays: Number(e.target.value) }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 font-bold tabular-nums outline-none focus:border-emerald-500"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Est. Min Payout</label>
-                  <input
-                    type="number"
+                    step="0.01"
                     min={100}
                     required
                     value={planForm.estimatedPayoutMin}
-                    onChange={(e) => setPlanForm((p) => ({ ...p, estimatedPayoutMin: Number(e.target.value) }))}
+                    onChange={(e) =>
+                      updatePayoutRangeDirectly(Number(e.target.value), planForm.estimatedPayoutMax)
+                    }
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 tabular-nums outline-none focus:border-emerald-500"
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Est. Max Payout</label>
+                  <label className="block font-semibold text-slate-700 mb-1">Total Payout Max (৳)</label>
                   <input
                     type="number"
+                    step="0.01"
                     min={100}
                     required
                     value={planForm.estimatedPayoutMax}
-                    onChange={(e) => setPlanForm((p) => ({ ...p, estimatedPayoutMax: Number(e.target.value) }))}
+                    onChange={(e) =>
+                      updatePayoutRangeDirectly(planForm.estimatedPayoutMin, Number(e.target.value))
+                    }
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 tabular-nums outline-none focus:border-emerald-500"
                   />
                 </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Est. Annual Range</label>
+                  <label className="block font-semibold text-slate-700 mb-1">Annual Rate Label</label>
                   <input
                     type="text"
                     required
@@ -607,6 +782,9 @@ export function AdminInvestmentsTab() {
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 outline-none focus:border-emerald-500"
                   />
                 </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div>
                   <label className="block font-semibold text-slate-700 mb-1">Backing Asset</label>
                   <select
@@ -639,11 +817,8 @@ export function AdminInvestmentsTab() {
                     <option value="Moderate–High">Moderate–High</option>
                   </select>
                 </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Management Fee (% p.a., 0–5)</label>
+                  <label className="block font-semibold text-slate-700 mb-1">Mgmt Fee (% p.a., 0–5)</label>
                   <input
                     type="number"
                     step="0.05"
@@ -655,20 +830,21 @@ export function AdminInvestmentsTab() {
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 outline-none focus:border-emerald-500"
                   />
                 </div>
-                <div>
-                  <label className="block font-semibold text-slate-700 mb-1">Card Visual Asset</label>
-                  <select
-                    value={planForm.image}
-                    onChange={(e) => setPlanForm((p) => ({ ...p, image: e.target.value }))}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none focus:border-emerald-500"
-                  >
-                    {PLAN_IMAGE_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Card Visual Asset</label>
+                <select
+                  value={planForm.image}
+                  onChange={(e) => setPlanForm((p) => ({ ...p, image: e.target.value }))}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white outline-none focus:border-emerald-500"
+                >
+                  {PLAN_IMAGE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div>
@@ -744,7 +920,7 @@ export function AdminInvestmentsTab() {
                   className="mt-0.5 rounded border-amber-400 text-emerald-600"
                 />
                 <span>
-                  <strong>Legal Compliance Confirmation:</strong> Returns shown above are variable projections based on legally approved asset terms—no guaranteed or misleading fixed-profit claims are included.
+                  <strong>Compliance Confirmation:</strong> Package price, daily earning estimates, and duration follow approved platform terms with clear risk disclosures.
                 </span>
               </label>
 
@@ -761,7 +937,7 @@ export function AdminInvestmentsTab() {
                 className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-display font-bold text-sm flex items-center justify-center gap-2"
               >
                 {savingPlan ? <Loader2 className="w-4 h-4 animate-spin" /> : <ShieldCheck className="w-4 h-4" />}
-                <span>{isNewPlan ? 'Publish Compliant Plan' : 'Save Plan Updates'}</span>
+                <span>{isNewPlan ? 'Publish Package' : 'Save Package Changes'}</span>
               </button>
             </form>
           </div>
@@ -771,7 +947,7 @@ export function AdminInvestmentsTab() {
       {/* Settle Investment Modal */}
       {settleTarget && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/55"
           onClick={() => setSettleTarget(null)}
         >
           <div
