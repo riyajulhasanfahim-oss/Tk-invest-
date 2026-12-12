@@ -27,12 +27,18 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
-import { DEFAULT_PLATFORM_SETTINGS, INVESTMENT_PLANS } from '../data/initialData';
+import {
+  DEFAULT_PLATFORM_SETTINGS,
+  INVESTMENT_PLANS,
+  getBdtTodayInfo,
+  getInvestmentDailyClaimAmount,
+} from '../data/initialData';
 import {
   ActiveInvestment,
   AppState,
   AuthView,
   BannerItem,
+  DailyClaimItem,
   DepositRequestItem,
   InvestmentPlan,
   NavTab,
@@ -51,6 +57,10 @@ interface ActionResult {
   ok: boolean;
   message: string;
   isAdmin?: boolean;
+  creditedAmount?: number;
+  claimedCount?: number;
+  newWalletBalance?: number;
+  claimedPlanTitle?: string;
 }
 
 interface RegisterPayload {
@@ -100,6 +110,7 @@ interface AppContextValue {
   submitDepositRequest: (payload: DepositPayload) => Promise<ActionResult>;
   submitWithdrawRequest: (payload: WithdrawPayload) => Promise<ActionResult>;
   investInPlan: (planId: string) => Promise<ActionResult>;
+  claimDailyIncome: (investmentId?: string) => Promise<ActionResult>;
   markNotificationRead: (id: string) => Promise<void>;
   markAllNotificationsRead: () => Promise<void>;
   createSupportTicket: (subject: string, category: string, message: string) => Promise<ActionResult>;
@@ -138,6 +149,7 @@ const EMPTY_STATE: AppState = {
   depositRequests: [],
   withdrawRequests: [],
   activeInvestments: [],
+  dailyClaims: [],
   transactions: [],
   notifications: [],
   referrals: [],
@@ -358,6 +370,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     deposit: false,
     withdraw: false,
     invest: false,
+    dailyClaim: false,
     ticket: false,
   });
 
@@ -630,6 +643,33 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           setState((prev) => ({ ...prev, activeInvestments: items }));
         },
         (error) => handleFirestoreError(error, OperationType.LIST, 'investments')
+      )
+    );
+
+    // 4b. Daily Income Claims
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'dailyClaims'), where('userId', '==', uid), limit(100)),
+        (snap) => {
+          const items: DailyClaimItem[] = snap.docs
+            .map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: d.id,
+                userId: d.userId,
+                investmentId: d.investmentId,
+                planId: d.planId,
+                planTitle: d.planTitle,
+                claimDay: Number(d.claimDay),
+                claimDate: d.claimDate,
+                amount: Number(d.amount),
+                createdAtMs: toMillis(d.createdAt),
+              };
+            })
+            .sort((a, b) => b.createdAtMs - a.createdAtMs);
+          setState((prev) => ({ ...prev, dailyClaims: items }));
+        },
+        (error) => handleFirestoreError(error, OperationType.LIST, 'dailyClaims')
       )
     );
 
@@ -1274,6 +1314,166 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const claimDailyIncome = async (investmentId?: string): Promise<ActionResult> => {
+    if (!uid) return { ok: false, message: 'Please sign in first.' };
+    if (state.profile.blocked) {
+      return { ok: false, message: 'Your account is currently blocked by an administrator.' };
+    }
+    if (inFlightRef.current.dailyClaim) {
+      return { ok: false, message: 'Daily income claim is already in progress. Please wait.' };
+    }
+
+    const activeList = investmentId
+      ? state.activeInvestments.filter((inv) => inv.id === investmentId && inv.status === 'Active')
+      : state.activeInvestments.filter((inv) => inv.status === 'Active');
+
+    if (activeList.length === 0) {
+      return { ok: false, message: 'You have no active plans available to claim today.' };
+    }
+
+    const { claimDay, claimDate } = getBdtTodayInfo();
+    const claimedIds = new Set(state.dailyClaims.map((c) => c.id));
+    const pendingList = activeList.filter(
+      (inv) => !claimedIds.has(`${uid}_${inv.id}_${claimDay}`) && getInvestmentDailyClaimAmount(inv) > 0
+    );
+
+    if (pendingList.length === 0) {
+      return { ok: false, message: "Today's income has already been claimed for your active plans." };
+    }
+
+    inFlightRef.current.dailyClaim = true;
+    let totalCredited = 0;
+    let claimedCount = 0;
+    let latestBalance = state.walletBalance;
+    let lastPlanTitle = '';
+
+    try {
+      for (const inv of pendingList) {
+        const claimId = `${uid}_${inv.id}_${claimDay}`;
+        const txId = makeId('tx');
+        const notifId = makeId('notif');
+        const ref = `TKI-DAY-${Math.floor(10000 + Math.random() * 89999)}`;
+
+        const txResult = await runTransaction(db, async (tx) => {
+          const userRef = doc(db, 'users', uid);
+          const invRef = doc(db, 'investments', inv.id);
+          const claimRef = doc(db, 'dailyClaims', claimId);
+
+          const [userSnap, invSnap, claimSnap] = await Promise.all([
+            tx.get(userRef),
+            tx.get(invRef),
+            tx.get(claimRef),
+          ]);
+
+          if (!userSnap.exists()) {
+            throw new Error('User wallet profile not found.');
+          }
+          const userData = userSnap.data();
+          if (userData.blocked) {
+            throw new Error('Your account is currently blocked by an administrator.');
+          }
+          if (!invSnap.exists()) return null;
+          const invData = invSnap.data();
+          if (invData.status !== 'Active') return null;
+          if (claimSnap.exists()) return null;
+
+          const claimAmount = getInvestmentDailyClaimAmount({
+            investAmount: Number(invData.investAmount || inv.investAmount),
+            estimatedReturnMin: Number(invData.estimatedReturnMin || inv.estimatedReturnMin),
+            estimatedReturnMax: Number(invData.estimatedReturnMax || inv.estimatedReturnMax),
+            durationDays: Number(invData.durationDays || inv.durationDays),
+          });
+          if (claimAmount <= 0) return null;
+
+          const freshBalance = Number(userData.walletBalance || 0);
+          const freshEarnings = Number(userData.totalEarnings || 0);
+          const newBalance = Math.round((freshBalance + claimAmount) * 100) / 100;
+          const newEarnings = Math.round((freshEarnings + claimAmount) * 100) / 100;
+          const safePlanTitle = String(invData.planTitle || inv.planTitle).slice(0, 80);
+
+          tx.set(claimRef, {
+            id: claimId,
+            userId: uid,
+            investmentId: inv.id,
+            planId: String(invData.planId || inv.planId),
+            planTitle: safePlanTitle,
+            claimDay,
+            claimDate,
+            amount: claimAmount,
+            createdAt: serverTimestamp(),
+          });
+
+          tx.update(userRef, {
+            walletBalance: newBalance,
+            totalEarnings: newEarnings,
+            lastClaimId: claimId,
+            updatedAt: serverTimestamp(),
+          });
+
+          tx.set(doc(db, 'transactions', txId), {
+            id: txId,
+            userId: uid,
+            reference: ref,
+            type: 'profit',
+            title: `${safePlanTitle} · Daily Reward`.slice(0, 120),
+            method: 'Daily Reward Claim',
+            amount: claimAmount,
+            isCredit: true,
+            status: 'Completed',
+            note: `Today's reward credited (${claimDate})`,
+            relatedDocId: claimId,
+            createdAt: serverTimestamp(),
+          });
+
+          tx.set(doc(db, 'notifications', notifId), {
+            id: notifId,
+            userId: uid,
+            title: "Today's Reward Credited",
+            message: `৳${claimAmount.toLocaleString()} reward from ${safePlanTitle} added to your wallet.`,
+            type: 'investment',
+            read: false,
+            targetTab: 'home',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+
+          return { claimAmount, newBalance, safePlanTitle };
+        });
+
+        if (txResult && txResult.claimAmount > 0) {
+          totalCredited = Math.round((totalCredited + txResult.claimAmount) * 100) / 100;
+          latestBalance = txResult.newBalance;
+          lastPlanTitle = txResult.safePlanTitle;
+          claimedCount += 1;
+        }
+      }
+
+      if (claimedCount === 0) {
+        return { ok: false, message: "Today's reward has already been claimed." };
+      }
+
+      const claimedPlanLabel =
+        claimedCount === 1 ? lastPlanTitle : `${claimedCount} Active Plans`;
+
+      showToast(
+        `Reward +৳${totalCredited.toLocaleString('en-US', { minimumFractionDigits: 2 })} added to your wallet!`
+      );
+      return {
+        ok: true,
+        message: `Credited ৳${totalCredited.toLocaleString()} from ${claimedPlanLabel}.`,
+        creditedAmount: totalCredited,
+        claimedCount,
+        newWalletBalance: latestBalance,
+        claimedPlanTitle: claimedPlanLabel,
+      };
+    } catch (err) {
+      logMutationDiagnostic(err, OperationType.WRITE, 'dailyClaims');
+      return { ok: false, message: mapFirestoreActionError(err, "Failed to claim today's reward.") };
+    } finally {
+      inFlightRef.current.dailyClaim = false;
+    }
+  };
+
   const markNotificationRead = async (id: string) => {
     if (!uid) return;
     try {
@@ -1437,6 +1637,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         submitDepositRequest,
         submitWithdrawRequest,
         investInPlan,
+        claimDailyIncome,
         markNotificationRead,
         markAllNotificationsRead,
         createSupportTicket,

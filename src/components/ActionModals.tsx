@@ -1,22 +1,29 @@
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  AlertTriangle,
   ArrowRight,
   Award,
   CheckCircle2,
   Clock,
+  Coins,
   Copy,
   ImagePlus,
   Loader2,
   ShieldCheck,
+  Sparkles,
   Trash2,
   TrendingUp,
   Wallet,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { ASSETS_DATA, INVESTMENT_PLANS, formatDailyEarningRange } from '../data/initialData';
+import {
+  ASSETS_DATA,
+  INVESTMENT_PLANS,
+  formatDailyEarningRange,
+  getBdtTodayInfo,
+  getInvestmentDailyClaimAmount,
+} from '../data/initialData';
 import { AssetInfo, InvestmentPlan, PaymentMethod } from '../types';
 
 export type ActiveModalType =
@@ -134,6 +141,7 @@ export function ActionModals({ modal, onClose, onOpenModal }: ActionModalsProps)
     submitDepositRequest,
     submitWithdrawRequest,
     investInPlan,
+    claimDailyIncome,
     showToast,
     setActiveTab,
   } = useApp();
@@ -154,6 +162,12 @@ export function ActionModals({ modal, onClose, onOpenModal }: ActionModalsProps)
   const [acceptedRiskTerms, setAcceptedRiskTerms] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [claimingId, setClaimingId] = useState<string | null>(null);
+  const [rewardPopup, setRewardPopup] = useState<{
+    amount: number;
+    planLabel: string;
+    newBalance: number;
+  } | null>(null);
   const [selectedAssetTab, setSelectedAssetTab] = useState<AssetInfo['id']>(
     modal?.kind === 'assets' && modal.selectedAssetId ? modal.selectedAssetId : 'gold'
   );
@@ -162,6 +176,10 @@ export function ActionModals({ modal, onClose, onOpenModal }: ActionModalsProps)
     setErrorMsg('');
     setAcceptedRiskTerms(false);
     setSubmitting(false);
+    setClaimingId(null);
+    if (!modal) {
+      setRewardPopup(null);
+    }
     if (modal?.kind === 'assets' && modal.selectedAssetId) {
       setSelectedAssetTab(modal.selectedAssetId);
     }
@@ -766,7 +784,7 @@ export function ActionModals({ modal, onClose, onOpenModal }: ActionModalsProps)
 
       const handleConfirmInvest = async () => {
         if (!acceptedRiskTerms) {
-          setErrorMsg('Please review and accept the plan terms and risk disclosure below.');
+          setErrorMsg('Please confirm package activation below.');
           return;
         }
         setErrorMsg('');
@@ -783,82 +801,90 @@ export function ActionModals({ modal, onClose, onOpenModal }: ActionModalsProps)
 
       return (
         <ModalShell
-          title="Plan Terms, Risks & Allocation"
-          subtitle={`${plan.title} · Backed by ${plan.backingAsset}`}
+          title="Activate Package"
+          subtitle={`${plan.title} · ${plan.backingAsset} Pool`}
           onClose={onClose}
         >
           <div className="space-y-4">
-            <div className="flex items-center gap-4 p-3.5 rounded-2xl bg-gradient-to-r from-sky-50 to-emerald-50 border border-emerald-200/70">
-              <img
-                src={plan.image}
-                alt={plan.title}
-                className="w-20 h-20 rounded-xl object-cover shrink-0 border border-white shadow-sm"
-              />
-              <div>
-                <span className="inline-block text-[11px] font-bold text-emerald-700 mb-0.5">
-                  Risk Profile: {plan.riskLevel} · Fee: {plan.managementFeePercent}%/yr
-                </span>
-                <h3 className="font-display font-bold text-base text-[#0B2447]">{plan.title}</h3>
-                <p className="text-xs text-slate-600 mt-1 leading-relaxed">{plan.description}</p>
+            {/* Sleek Gradient Hero Card */}
+            <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#064e3b] via-[#047857] to-[#0369a1] p-4 text-white shadow-lg">
+              <div className="flex items-center gap-3.5">
+                <img
+                  src={plan.image}
+                  alt={plan.title}
+                  className="w-20 h-20 rounded-2xl object-cover shrink-0 ring-2 ring-white/30 shadow-md bg-white/10"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                    <span className="px-2 py-0.5 rounded-full bg-white/20 text-[10px] font-bold tracking-wide uppercase">
+                      {plan.backingAsset}
+                    </span>
+                    {plan.popular && (
+                      <span className="px-2 py-0.5 rounded-full bg-amber-300 text-amber-950 text-[10px] font-extrabold">
+                        Popular
+                      </span>
+                    )}
+                  </div>
+                  <h3 className="font-display font-extrabold text-lg leading-tight truncate">{plan.title}</h3>
+                  <p className="text-xs text-emerald-100/90 mt-1 line-clamp-2">{plan.description}</p>
+                </div>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
-              <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100">
-                <p className="text-[11px] text-slate-500">Package Price</p>
-                <p className="font-display font-extrabold text-base text-[#0B2447] tabular-nums">
+            {/* Clean 3-Metric Summary */}
+            <div className="grid grid-cols-3 gap-2.5 text-center">
+              <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/70">
+                <p className="text-[10.5px] font-semibold text-slate-500 uppercase tracking-wide">Package Price</p>
+                <p className="font-display font-extrabold text-base text-[#0B2447] mt-0.5 tabular-nums">
                   ৳{plan.investAmount.toLocaleString()}
                 </p>
               </div>
-              <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200/70">
-                <p className="text-[11px] text-emerald-700">Daily Earning</p>
-                <p className="font-display font-extrabold text-sm text-emerald-700 tabular-nums">
+              <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200/80">
+                <p className="text-[10.5px] font-semibold text-emerald-700 uppercase tracking-wide">Daily Earning</p>
+                <p className="font-display font-extrabold text-base text-emerald-700 mt-0.5 tabular-nums">
                   {formatDailyEarningRange(plan)}
                 </p>
               </div>
-              <div className="p-3 rounded-2xl bg-emerald-50/70 border border-emerald-200/70">
-                <p className="text-[11px] text-emerald-700">Est. Return (Variable)</p>
-                <p className="font-display font-extrabold text-sm text-emerald-700 tabular-nums">
-                  ৳{plan.estimatedPayoutMin.toLocaleString()}–৳{plan.estimatedPayoutMax.toLocaleString()}
-                </p>
-              </div>
-              <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100">
-                <p className="text-[11px] text-slate-500">Holding Term</p>
-                <p className="font-display font-extrabold text-base text-[#0B2447] tabular-nums">
+              <div className="p-3 rounded-2xl bg-sky-50 border border-sky-200/80">
+                <p className="text-[10.5px] font-semibold text-sky-700 uppercase tracking-wide">Duration</p>
+                <p className="font-display font-extrabold text-base text-[#0B2447] mt-0.5 tabular-nums">
                   {plan.durationDays} Days
                 </p>
               </div>
             </div>
 
-            {/* Terms, Conditions & Risk Disclosure */}
-            <div className="p-3.5 rounded-2xl bg-amber-50/80 border border-amber-200 space-y-2">
-              <div className="flex items-center gap-2 text-amber-900 font-display font-bold text-xs">
-                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                <span>Risk Disclosure &amp; Lock-in Terms</span>
+            {/* Compact Highlights Row */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="flex items-center gap-2.5 p-3 rounded-2xl bg-emerald-50/50 border border-emerald-100">
+                <div className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                  <Coins className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold text-[#0B2447] truncate">Daily Wallet Claim</p>
+                  <p className="text-[10px] text-slate-500 truncate">Claim via My Earnings</p>
+                </div>
               </div>
-              <p className="text-xs text-amber-950/90 leading-relaxed">{plan.riskDisclosure}</p>
-              <p className="text-xs text-amber-950/80 leading-relaxed">
-                <strong>Lock-in:</strong> {plan.lockInTerms}
-              </p>
-              <ul className="space-y-1 pt-1">
-                {plan.conditions.map((cond) => (
-                  <li key={cond} className="flex items-start gap-1.5 text-[11px] text-slate-700">
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                    <span>{cond}</span>
-                  </li>
-                ))}
-              </ul>
+              <div className="flex items-center gap-2.5 p-3 rounded-2xl bg-sky-50/50 border border-sky-100">
+                <div className="w-8 h-8 rounded-xl bg-sky-100 text-sky-700 flex items-center justify-center shrink-0">
+                  <ShieldCheck className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-bold text-[#0B2447] truncate">Verified Asset Pool</p>
+                  <p className="text-[10px] text-slate-500 truncate">{plan.backingAsset} Reserve</p>
+                </div>
+              </div>
             </div>
 
-            <div className="flex items-center justify-between px-4 py-3 rounded-xl bg-slate-50 border border-slate-200/70 text-xs">
-              <span className="text-slate-600 font-medium">Your Verified Wallet Balance</span>
-              <span className={`font-bold tabular-nums ${canAfford ? 'text-emerald-700' : 'text-rose-600'}`}>
+            {/* Wallet Balance Check */}
+            <div className="flex items-center justify-between px-4 py-3 rounded-2xl bg-slate-50 border border-slate-200/70 text-xs">
+              <span className="text-slate-600 font-semibold">Available Wallet Balance</span>
+              <span className={`font-display font-extrabold text-sm tabular-nums ${canAfford ? 'text-emerald-700' : 'text-rose-600'}`}>
                 ৳ {state.walletBalance.toLocaleString('en-US', { minimumFractionDigits: 2 })}
               </span>
             </div>
 
             {canAfford && (
-              <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer bg-slate-50 p-3 rounded-xl border border-slate-200/70">
+              <label className="flex items-center gap-2.5 text-xs text-slate-700 cursor-pointer bg-emerald-50/40 px-3.5 py-3 rounded-xl border border-emerald-200/70">
                 <input
                   type="checkbox"
                   checked={acceptedRiskTerms}
@@ -866,10 +892,10 @@ export function ActionModals({ modal, onClose, onOpenModal }: ActionModalsProps)
                     setAcceptedRiskTerms(e.target.checked);
                     setErrorMsg('');
                   }}
-                  className="mt-0.5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                  className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
                 />
-                <span>
-                  I understand that projected returns ({plan.estimatedAnnualReturn}) are variable estimates, not guaranteed, and I accept the {plan.durationDays}-day lock-in terms.
+                <span className="font-medium text-[#0B2447]">
+                  Confirm activating <strong>{plan.title}</strong> for ৳{plan.investAmount.toLocaleString()} ({plan.durationDays} days).
                 </span>
               </label>
             )}
@@ -887,7 +913,7 @@ export function ActionModals({ modal, onClose, onOpenModal }: ActionModalsProps)
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                   <>
-                    <span>Confirm Allocation ৳{plan.investAmount.toLocaleString()}</span>
+                    <span>Activate Now · ৳{plan.investAmount.toLocaleString()}</span>
                     <ArrowRight className="w-4 h-4" />
                   </>
                 )}
@@ -895,14 +921,14 @@ export function ActionModals({ modal, onClose, onOpenModal }: ActionModalsProps)
             ) : (
               <div className="space-y-2">
                 <p className="text-xs text-rose-600 font-medium text-center">
-                  You need ৳{(plan.investAmount - state.walletBalance).toLocaleString()} more in verified wallet funds to start this plan.
+                  You need ৳{(plan.investAmount - state.walletBalance).toLocaleString()} more in your wallet to activate this package.
                 </p>
                 <button
                   type="button"
                   onClick={() => onOpenModal({ kind: 'deposit' })}
                   className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm transition-colors"
                 >
-                  Submit Deposit Request →
+                  Deposit Funds Now →
                 </button>
               </div>
             )}
@@ -916,7 +942,7 @@ export function ActionModals({ modal, onClose, onOpenModal }: ActionModalsProps)
       return (
         <ModalShell
           title="All Investment Plans"
-          subtitle="Variable-yield asset pools with transparent terms, fees & risk disclosures"
+          subtitle="Select a verified package with clear Package Price & Daily Earning"
           onClose={onClose}
           maxWidth="max-w-2xl"
         >
@@ -965,16 +991,13 @@ export function ActionModals({ modal, onClose, onOpenModal }: ActionModalsProps)
                       }}
                       className="px-3.5 py-1.5 rounded-full bg-white border border-emerald-600 text-emerald-800 hover:bg-emerald-600 hover:text-white text-xs font-bold transition-colors flex items-center gap-1"
                     >
-                      <span>Terms &amp; Invest</span>
+                      <span>Invest Now</span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 </div>
               ))}
             </div>
-            <p className="text-[11px] text-slate-500 text-center">
-              All estimated returns are variable and subject to underlying asset performance. Capital is at risk.
-            </p>
           </div>
         </ModalShell>
       );
@@ -1081,70 +1104,274 @@ export function ActionModals({ modal, onClose, onOpenModal }: ActionModalsProps)
     }
 
     if (modal.kind === 'myEarnings') {
-      const planProfitTotal = state.transactions
-        .filter((t) => t.type === 'profit' && t.status === 'Completed')
-        .reduce((sum, t) => sum + t.amount, 0);
-      const referralTotal = state.transactions
-        .filter((t) => t.type === 'referral' && t.status === 'Completed')
-        .reduce((sum, t) => sum + t.amount, 0);
-      const activeValueEst = state.activeInvestments
-        .filter((i) => i.status !== 'Redeemed')
-        .reduce((sum, i) => sum + i.estimatedReturnMin, 0);
+      const { claimDay, claimDate } = getBdtTodayInfo();
+      const claimedKeys = new Set(state.dailyClaims.map((c) => c.id));
+      const activeList = state.activeInvestments.filter((i) => i.status === 'Active');
+
+      const activeDetails = activeList.map((inv) => {
+        const dailyAmount = getInvestmentDailyClaimAmount(inv);
+        const claimId = `${state.profile.uid}_${inv.id}_${claimDay}`;
+        const claimedToday = claimedKeys.has(claimId);
+        return { inv, dailyAmount, claimedToday };
+      });
+
+      const claimableTodayTotal = Number(
+        activeDetails
+          .filter((item) => !item.claimedToday && item.dailyAmount > 0)
+          .reduce((sum, item) => sum + item.dailyAmount, 0)
+          .toFixed(2)
+      );
+      const claimedTodayTotal = Number(
+        activeDetails
+          .filter((item) => item.claimedToday)
+          .reduce((sum, item) => sum + item.dailyAmount, 0)
+          .toFixed(2)
+      );
+
       const earningsHistory = state.transactions.filter((t) => t.type === 'profit' || t.type === 'referral');
 
+      const handleClaimAllToday = async () => {
+        setErrorMsg('');
+        setClaimingId('ALL');
+        const res = await claimDailyIncome();
+        setClaimingId(null);
+        if (!res.ok) {
+          setErrorMsg(res.message);
+          return;
+        }
+        if (res.creditedAmount && res.creditedAmount > 0) {
+          setRewardPopup({
+            amount: res.creditedAmount,
+            planLabel: res.claimedPlanTitle || 'Active Plans',
+            newBalance: res.newWalletBalance ?? Math.round((state.walletBalance + res.creditedAmount) * 100) / 100,
+          });
+        }
+      };
+
+      const handleClaimOne = async (investmentId: string) => {
+        setErrorMsg('');
+        setClaimingId(investmentId);
+        const res = await claimDailyIncome(investmentId);
+        setClaimingId(null);
+        if (!res.ok) {
+          setErrorMsg(res.message);
+          return;
+        }
+        if (res.creditedAmount && res.creditedAmount > 0) {
+          setRewardPopup({
+            amount: res.creditedAmount,
+            planLabel: res.claimedPlanTitle || 'Active Plan',
+            newBalance: res.newWalletBalance ?? Math.round((state.walletBalance + res.creditedAmount) * 100) / 100,
+          });
+        }
+      };
+
       return (
-        <ModalShell title="My Earnings Summary" subtitle="Realized net returns & active allocation estimates" onClose={onClose}>
+        <ModalShell
+          title="My Earnings & Daily Reward"
+          subtitle="Active plans & today's wallet reward claim"
+          onClose={onClose}
+          maxWidth="max-w-xl"
+        >
           <div className="space-y-4">
-            <div className="p-5 rounded-2xl bg-gradient-to-r from-[#f59e0b] to-[#ea580c] text-white shadow-md">
-              <div className="flex items-center justify-between">
-                <div>
-                  <p className="text-xs text-amber-100 font-medium">Realized Net Returns</p>
-                  <p className="font-display font-extrabold text-3xl mt-1 tabular-nums">
-                    ৳ {state.totalEarnings.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                  </p>
+            {/* Dual Wallet & Earnings Overview */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="p-4 rounded-2xl bg-gradient-to-br from-[#f59e0b] to-[#ea580c] text-white shadow-md">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[11px] text-amber-100 font-semibold">Total Earnings</p>
+                  <TrendingUp className="w-4 h-4 text-amber-100 shrink-0" />
                 </div>
-                <TrendingUp className="w-10 h-10 text-amber-100" />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2.5">
-              <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-100">
-                <p className="text-[11px] text-emerald-700 font-medium">Pool Settlements</p>
-                <p className="font-display font-bold text-base text-[#0B2447] mt-0.5 tabular-nums">
-                  ৳{planProfitTotal.toLocaleString()}
+                <p className="font-display font-extrabold text-2xl mt-1 tabular-nums">
+                  ৳ {state.totalEarnings.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                 </p>
               </div>
-              <div className="p-3 rounded-2xl bg-amber-50 border border-amber-100">
-                <p className="text-[11px] text-amber-700 font-medium">Referrals</p>
-                <p className="font-display font-bold text-base text-[#0B2447] mt-0.5 tabular-nums">
-                  ৳{referralTotal.toLocaleString()}
-                </p>
-              </div>
-              <div className="p-3 rounded-2xl bg-sky-50 border border-sky-100">
-                <p className="text-[11px] text-sky-700 font-medium">Active Est. Min</p>
-                <p className="font-display font-bold text-base text-[#0B2447] mt-0.5 tabular-nums">
-                  ৳{activeValueEst.toLocaleString()}
+              <div className="p-4 rounded-2xl bg-gradient-to-br from-[#10b981] to-[#047857] text-white shadow-md">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[11px] text-emerald-100 font-semibold">Wallet Balance</p>
+                  <Wallet className="w-4 h-4 text-emerald-100 shrink-0" />
+                </div>
+                <p className="font-display font-extrabold text-2xl mt-1 tabular-nums">
+                  ৳ {state.walletBalance.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                 </p>
               </div>
             </div>
 
-            {earningsHistory.length === 0 ? (
-              <div className="p-5 text-center text-xs text-slate-500 rounded-2xl border border-slate-100">
-                No settled earnings or referral payouts yet.
-              </div>
-            ) : (
-              <div className="rounded-2xl border border-slate-100 divide-y divide-slate-100">
-                {earningsHistory.slice(0, 5).map((tx) => (
-                  <div key={tx.id} className="flex items-center justify-between px-4 py-3">
-                    <div>
-                      <p className="text-xs font-bold text-[#0B2447]">{tx.title}</p>
-                      <p className="text-[11px] text-slate-400">{tx.date}</p>
-                    </div>
-                    <span className="text-xs font-bold text-emerald-600 tabular-nums">
-                      +৳{tx.amount.toLocaleString()}
-                    </span>
+            {/* Today's Reward Claim Card (আজকের রিওয়ার্ড) */}
+            <div className="p-4 rounded-2xl bg-gradient-to-br from-emerald-50 via-white to-sky-50 border-2 border-emerald-200 shadow-xs space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-emerald-600 to-teal-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                    <Sparkles className="w-5 h-5" />
                   </div>
-                ))}
+                  <div className="min-w-0">
+                    <h3 className="font-display font-extrabold text-sm text-[#0B2447]">
+                      Today&apos;s Reward · আজকের রিওয়ার্ড
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      {claimDate} · {activeList.length} Active Plan{activeList.length === 1 ? '' : 's'}
+                    </p>
+                  </div>
+                </div>
+                {claimedTodayTotal > 0 && (
+                  <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-[10.5px] font-bold shrink-0 tabular-nums">
+                    Claimed +৳{claimedTodayTotal.toLocaleString()}
+                  </span>
+                )}
+              </div>
+
+              {activeList.length === 0 ? (
+                <div className="flex items-center justify-between gap-3 pt-1">
+                  <p className="text-xs text-slate-600">Activate a plan to unlock your daily reward.</p>
+                  <button
+                    type="button"
+                    onClick={() => onOpenModal({ kind: 'allPlans' })}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shrink-0 transition-colors"
+                  >
+                    View Plans
+                  </button>
+                </div>
+              ) : claimableTodayTotal > 0 ? (
+                <button
+                  type="button"
+                  disabled={claimingId !== null}
+                  onClick={handleClaimAllToday}
+                  className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-[#10b981] to-[#059669] disabled:opacity-60 text-white font-display font-extrabold text-sm shadow-md hover:brightness-105 active:scale-[0.99] transition-all flex items-center justify-center gap-2"
+                >
+                  {claimingId === 'ALL' ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <>
+                      <Coins className="w-4 h-4" />
+                      <span>
+                        আজকের রিওয়ার্ড ক্লেইম করুন · +৳
+                        {claimableTodayTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                      </span>
+                    </>
+                  )}
+                </button>
+              ) : (
+                <div className="w-full py-2.5 px-4 rounded-xl bg-emerald-100/80 border border-emerald-200 text-emerald-800 font-bold text-xs flex items-center justify-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>আজকের রিওয়ার্ড ওয়ালেটে যুক্ত হয়েছে (Claimed Today)</span>
+                </div>
+              )}
+
+              {errorMsg && (
+                <p className="text-xs font-medium text-rose-600 bg-rose-50 px-3 py-2 rounded-xl">{errorMsg}</p>
+              )}
+            </div>
+
+            {/* Active Plans List */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="font-display font-bold text-xs uppercase tracking-wide text-slate-600">
+                  Active Plans ({activeList.length})
+                </h3>
+                {activeList.length > 0 && (
+                  <span className="text-[11px] font-semibold text-emerald-700">
+                    Daily reward ready
+                  </span>
+                )}
+              </div>
+
+              {activeList.length === 0 ? (
+                <div className="p-5 text-center text-xs text-slate-500 rounded-2xl border border-slate-100 bg-slate-50/50">
+                  No active plans yet. Activate any plan from Home to start claiming daily rewards.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {activeDetails.map(({ inv, dailyAmount, claimedToday }) => {
+                    const canClaimOne = !claimedToday && dailyAmount > 0;
+
+                    return (
+                      <div
+                        key={inv.id}
+                        className="p-3.5 rounded-2xl border border-emerald-200/80 bg-white shadow-xs space-y-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2.5">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <img
+                              src={inv.image}
+                              alt={inv.planTitle}
+                              className="w-11 h-11 rounded-xl object-cover border border-emerald-100 shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <h4 className="font-display font-bold text-sm text-[#0B2447] truncate">
+                                {inv.planTitle}
+                              </h4>
+                              <p className="text-[11px] text-slate-500 truncate">
+                                {inv.startDate} → {inv.maturityDate} ({inv.durationDays}d)
+                              </p>
+                            </div>
+                          </div>
+                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold shrink-0 bg-emerald-100 text-emerald-800">
+                            Active
+                          </span>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 text-xs">
+                          <div className="flex items-center gap-4 tabular-nums">
+                            <div>
+                              <span className="text-[10px] text-slate-400 block">Package Price</span>
+                              <strong className="text-[#0B2447]">৳{inv.investAmount.toLocaleString()}</strong>
+                            </div>
+                            <div>
+                              <span className="text-[10px] text-emerald-700 block">Daily Reward</span>
+                              <strong className="text-emerald-700">
+                                +৳{dailyAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                              </strong>
+                            </div>
+                          </div>
+
+                          {canClaimOne ? (
+                            <button
+                              type="button"
+                              disabled={claimingId !== null}
+                              onClick={() => handleClaimOne(inv.id)}
+                              className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-[#10b981] to-[#059669] hover:brightness-105 disabled:opacity-60 text-white text-[11px] font-bold transition-all flex items-center gap-1.5 shrink-0 shadow-xs"
+                            >
+                              {claimingId === inv.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <>
+                                  <Coins className="w-3.5 h-3.5" />
+                                  <span>Claim Reward</span>
+                                </>
+                              )}
+                            </button>
+                          ) : claimedToday ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold shrink-0">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Claimed
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Recent Credited Income History */}
+            {earningsHistory.length > 0 && (
+              <div className="space-y-2">
+                <h3 className="font-display font-bold text-xs uppercase tracking-wide text-slate-600">
+                  Recent Income Credits
+                </h3>
+                <div className="rounded-2xl border border-slate-100 divide-y divide-slate-100 overflow-hidden">
+                  {earningsHistory.slice(0, 5).map((tx) => (
+                    <div key={tx.id} className="flex items-center justify-between px-4 py-2.5 bg-white">
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-[#0B2447] truncate">{tx.title}</p>
+                        <p className="text-[11px] text-slate-400">{tx.date}</p>
+                      </div>
+                      <span className="text-xs font-bold text-emerald-600 tabular-nums shrink-0">
+                        +৳{tx.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>
@@ -1238,5 +1465,75 @@ export function ActionModals({ modal, onClose, onOpenModal }: ActionModalsProps)
     return null;
   };
 
-  return <AnimatePresence>{modal ? renderContent() : null}</AnimatePresence>;
+  return (
+    <>
+      <AnimatePresence>{modal ? renderContent() : null}</AnimatePresence>
+
+      {/* Reward Claimed Celebration Popup */}
+      <AnimatePresence>
+        {rewardPopup && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/65"
+            onClick={() => setRewardPopup(null)}
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.85, y: 18 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.9, y: 12 }}
+              transition={{ type: 'spring', stiffness: 360, damping: 26 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-3xl bg-white shadow-2xl border border-emerald-200 overflow-hidden text-center"
+            >
+              <div className="relative px-6 pt-7 pb-6 bg-gradient-to-br from-[#064e3b] via-[#059669] to-[#0284c7] text-white">
+                <div className="mx-auto w-16 h-16 rounded-2xl bg-gradient-to-br from-amber-300 to-amber-500 text-amber-950 flex items-center justify-center shadow-lg ring-4 ring-white/25 mb-3">
+                  <Award className="w-9 h-9" />
+                </div>
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/15 text-[10.5px] font-bold uppercase tracking-wider text-emerald-50">
+                  <Sparkles className="w-3 h-3 text-amber-300" />
+                  Reward Claimed
+                </span>
+                <h3 className="font-display font-extrabold text-xl mt-2">
+                  রিওয়ার্ড সফল হয়েছে!
+                </h3>
+                <p className="text-xs text-emerald-100 mt-0.5 truncate">{rewardPopup.planLabel}</p>
+              </div>
+
+              <div className="p-6 space-y-4">
+                <div className="rounded-2xl bg-emerald-50 border border-emerald-200/80 py-3.5 px-4">
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-emerald-700">
+                    Added to Wallet
+                  </p>
+                  <p className="font-display font-extrabold text-3xl text-emerald-700 mt-0.5 tabular-nums">
+                    +৳{rewardPopup.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-between px-4 py-3 rounded-2xl bg-slate-50 border border-slate-200/70 text-xs">
+                  <span className="font-semibold text-slate-600 flex items-center gap-1.5">
+                    <Wallet className="w-4 h-4 text-emerald-600" />
+                    New Wallet Balance
+                  </span>
+                  <span className="font-display font-extrabold text-base text-[#0B2447] tabular-nums">
+                    ৳ {rewardPopup.newBalance.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setRewardPopup(null)}
+                  className="w-full py-3.5 rounded-xl bg-gradient-to-r from-[#10b981] to-[#059669] hover:brightness-105 active:scale-[0.98] text-white font-display font-bold text-sm shadow-md transition-all"
+                >
+                  ঠিক আছে · Done
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </>
+  );
 }

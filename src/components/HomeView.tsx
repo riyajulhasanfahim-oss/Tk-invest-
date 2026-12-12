@@ -307,7 +307,7 @@ export function HomeView({ onOpenModal }: HomeViewProps) {
                   onClick={() => onOpenModal({ kind: 'invest', plan })}
                   className="mt-2 sm:mt-3 inline-flex items-center gap-1 px-2.5 sm:px-4 py-1 sm:py-1.5 rounded-full bg-white/95 hover:bg-emerald-600 text-[#0B2447] hover:text-white border-[1.5px] sm:border-2 border-[#16a34a] text-[10px] sm:text-xs font-bold shadow-xs active:scale-95 transition-colors whitespace-nowrap"
                 >
-                  <span>Terms &amp; Invest</span>
+                  <span>Invest Now</span>
                   <ArrowRight className="w-2.5 h-2.5 sm:w-3.5 sm:h-3.5" />
                 </button>
               </div>
@@ -538,7 +538,7 @@ export function HomeView({ onOpenModal }: HomeViewProps) {
                     }}
                     className="w-full py-1.5 px-2.5 rounded-xl bg-white hover:bg-emerald-600 text-[#0B2447] hover:text-white border border-emerald-500/80 text-[10.5px] sm:text-xs font-display font-bold transition-colors flex items-center justify-center gap-1"
                   >
-                    <span>Terms &amp; Invest</span>
+                    <span>Invest Now</span>
                     <ArrowRight className="w-3 h-3" />
                   </button>
                 </div>
@@ -646,7 +646,7 @@ export function HomeView({ onOpenModal }: HomeViewProps) {
               }}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-gradient-to-r from-[#16a34a] to-[#059669] hover:brightness-105 text-white text-xs font-display font-bold shadow-sm transition-all shrink-0"
             >
-              <span>Review Terms &amp; Subscribe</span>
+              <span>Invest Now</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>

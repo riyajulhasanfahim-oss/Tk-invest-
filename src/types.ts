@@ -49,6 +49,18 @@ export interface ActiveInvestment {
   createdAtMs: number;
 }
 
+export interface DailyClaimItem {
+  id: string;
+  userId: string;
+  investmentId: string;
+  planId: string;
+  planTitle: string;
+  claimDay: number;
+  claimDate: string;
+  amount: number;
+  createdAtMs: number;
+}
+
 export interface DepositRequestItem {
   id: string;
   userId: string;
@@ -247,6 +259,7 @@ export interface AppState {
   depositRequests: DepositRequestItem[];
   withdrawRequests: WithdrawRequestItem[];
   activeInvestments: ActiveInvestment[];
+  dailyClaims: DailyClaimItem[];
   transactions: TransactionItem[];
   notifications: NotificationItem[];
   referrals: ReferralFriend[];

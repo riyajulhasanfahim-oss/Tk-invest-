@@ -46,6 +46,32 @@ export function formatDailyEarningRange(
   return `${fmt(minDaily)}–${fmt(maxDaily)}`;
 }
 
+export function getBdtTodayInfo(): { claimDay: number; claimDate: string } {
+  const bdtMs = Date.now() + 6 * 60 * 60 * 1000;
+  const claimDay = Math.floor(bdtMs / 86400000);
+  const d = new Date(bdtMs);
+  const yyyy = d.getUTCFullYear();
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  return { claimDay, claimDate: `${yyyy}-${mm}-${dd}` };
+}
+
+export function getInvestmentDailyClaimAmount(inv: {
+  investAmount: number;
+  estimatedReturnMin: number;
+  estimatedReturnMax: number;
+  durationDays: number;
+}): number {
+  const days = Math.max(1, Number(inv.durationDays) || 1);
+  const principal = Number(inv.investAmount || 0);
+  const minProfit = Math.max(0, Number(inv.estimatedReturnMin ?? principal) - principal);
+  const maxProfit = Math.max(minProfit, Number(inv.estimatedReturnMax ?? principal) - principal);
+  if (maxProfit <= 0) return 0;
+  const rawDaily = ((minProfit + maxProfit) / 2) / days;
+  const floored = Math.floor(rawDaily * 100) / 100;
+  return floored > 0 ? floored : Number(Math.min(maxProfit / days, 0.01).toFixed(2));
+}
+
 export const INVESTMENT_PLANS: InvestmentPlan[] = [
   {
     id: 'starter-gold',
