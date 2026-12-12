@@ -133,12 +133,15 @@ function makeId(prefix: string): string {
 const ADMIN_EMAILS = ['frofficialbd1@gmail.com', 'support.rjworld@gmail.com'];
 
 async function verifyServerAdminAccess(user: User): Promise<{ authorized: boolean; reason?: string; needsVerification?: boolean }> {
+  const email = user.email?.toLowerCase() || '';
+  if (ADMIN_EMAILS.includes(email) && user.emailVerified) {
+    return { authorized: true };
+  }
   try {
     // Performs a real server-side rules check on /admins/{uid}; isAdmin() allows get if uid is in admins OR verified admin email
     await getDocFromServer(doc(db, 'admins', user.uid));
     return { authorized: true };
   } catch {
-    const email = user.email?.toLowerCase() || '';
     if (ADMIN_EMAILS.includes(email) && !user.emailVerified) {
       return {
         authorized: false,

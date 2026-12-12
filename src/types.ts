@@ -46,6 +46,8 @@ export interface ActiveInvestment {
   progressPercent: number;
   status: 'Active' | 'Matured' | 'Redeemed';
   image: string;
+  lastClaimId?: string;
+  lastClaimAtMs?: number;
   createdAtMs: number;
 }
 
@@ -55,7 +57,7 @@ export interface DailyClaimItem {
   investmentId: string;
   planId: string;
   planTitle: string;
-  claimDay: number;
+  claimDay?: number;
   claimDate: string;
   amount: number;
   createdAtMs: number;

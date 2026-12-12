@@ -6,7 +6,7 @@ export const DEFAULT_PLATFORM_SETTINGS: PlatformSettings = {
   supportPhone: '09612-882026',
   supportEmail: 'support@tkinvest.bd',
   maintenanceMode: false,
-  referralBonusAmount: 50,
+  referralBonusAmount: 100,
   referralEnabled: true,
   minDepositAmount: 100,
   minWithdrawAmount: 200,
@@ -46,14 +46,19 @@ export function formatDailyEarningRange(
   return `${fmt(minDaily)}–${fmt(maxDaily)}`;
 }
 
-export function getBdtTodayInfo(): { claimDay: number; claimDate: string } {
-  const bdtMs = Date.now() + 6 * 60 * 60 * 1000;
+export function getBdtTodayInfo(nowMs: number = Date.now()): { claimDay: number; claimDate: string } {
+  const bdtMs = nowMs + 6 * 60 * 60 * 1000;
   const claimDay = Math.floor(bdtMs / 86400000);
   const d = new Date(bdtMs);
   const yyyy = d.getUTCFullYear();
   const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
   const dd = String(d.getUTCDate()).padStart(2, '0');
   return { claimDay, claimDate: `${yyyy}-${mm}-${dd}` };
+}
+
+export function isSameBdtDay(tsMsA: number | undefined, tsMsB: number = Date.now()): boolean {
+  if (!tsMsA || !Number.isFinite(tsMsA)) return false;
+  return getBdtTodayInfo(tsMsA).claimDay === getBdtTodayInfo(tsMsB).claimDay;
 }
 
 export function getInvestmentDailyClaimAmount(inv: {

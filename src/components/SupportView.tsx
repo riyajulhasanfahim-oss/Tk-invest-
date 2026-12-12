@@ -5,7 +5,7 @@ import { useApp } from '../context/AppContext';
 export function SupportView() {
   const { state, createSupportTicket, replyToTicket } = useApp();
   const minWdr = Math.max(200, state.platformSettings.minWithdrawAmount || 200);
-  const refBonus = Number(state.platformSettings.referralBonusAmount ?? 50);
+  const refBonus = Number(state.platformSettings.referralBonusAmount ?? 100);
 
   const faqs = [
     {
@@ -18,11 +18,11 @@ export function SupportView() {
     },
     {
       q: 'How are deposits and withdrawals verified?',
-      a: `Deposit requests with transaction ID and payment screenshot, as well as withdrawal requests (min ৳${minWdr.toLocaleString()} via bKash, Nagad, Rocket, or Bank Transfer), are stored as Pending until verified before any wallet adjustment.`,
+      a: `Deposit requests with transaction ID and payment screenshot, as well as withdrawal requests (min ৳${minWdr.toLocaleString()} via bKash, Nagad, Rocket, or Bank Transfer, requiring at least 1 referral), are stored as Pending until verified before any wallet adjustment.`,
     },
     {
       q: 'How does the referral bonus work?',
-      a: `Share your referral code from the Referral tab. Once your invited friend registers with your code and passes verification, the ৳${refBonus.toLocaleString()} bonus becomes eligible for crediting to your wallet.`,
+      a: `Share your referral code from the Referral tab. Completing at least 1 referral unlocks withdrawals, and each verified referral earns a ৳${refBonus.toLocaleString()} bonus.`,
     },
   ];
 

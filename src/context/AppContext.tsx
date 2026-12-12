@@ -32,6 +32,7 @@ import {
   INVESTMENT_PLANS,
   getBdtTodayInfo,
   getInvestmentDailyClaimAmount,
+  isSameBdtDay,
 } from '../data/initialData';
 import {
   ActiveInvestment,
@@ -111,6 +112,7 @@ interface AppContextValue {
   submitWithdrawRequest: (payload: WithdrawPayload) => Promise<ActionResult>;
   investInPlan: (planId: string) => Promise<ActionResult>;
   claimDailyIncome: (investmentId?: string) => Promise<ActionResult>;
+  isInvestmentClaimedToday: (inv: ActiveInvestment) => boolean;
   markNotificationRead: (id: string) => Promise<void>;
   markAllNotificationsRead: () => Promise<void>;
   createSupportTicket: (subject: string, category: string, message: string) => Promise<ActionResult>;
@@ -155,6 +157,70 @@ const EMPTY_STATE: AppState = {
   referrals: [],
   tickets: [],
 };
+
+const FAST_USER_CACHE_KEY = 'tki_fast_cache_v2';
+const FAST_PUBLIC_CACHE_KEY = 'tki_public_cache_v2';
+
+function loadInitialAppState(): AppState {
+  let cachedPlans: InvestmentPlan[] = INVESTMENT_PLANS;
+  try {
+    const pubRaw = localStorage.getItem(FAST_PUBLIC_CACHE_KEY);
+    if (pubRaw) {
+      const pubParsed = JSON.parse(pubRaw) as { plans?: InvestmentPlan[] };
+      if (Array.isArray(pubParsed?.plans) && pubParsed.plans.length > 0) {
+        cachedPlans = pubParsed.plans;
+      }
+    }
+  } catch {
+    // ignore corrupt public cache
+  }
+
+  try {
+    const raw = localStorage.getItem(FAST_USER_CACHE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<AppState> & { uid?: string };
+      if (parsed && parsed.uid && parsed.profile?.uid === parsed.uid) {
+        return {
+          ...EMPTY_STATE,
+          authReady: false,
+          isAuthenticated: true,
+          profile: { ...EMPTY_PROFILE, ...parsed.profile },
+          walletBalance: Number(parsed.walletBalance || 0),
+          totalEarnings: Number(parsed.totalEarnings || 0),
+          referralBonusTotal: Number(parsed.referralBonusTotal || 0),
+          plans: Array.isArray(parsed.plans) && parsed.plans.length > 0 ? parsed.plans : cachedPlans,
+          platformSettings: parsed.platformSettings
+            ? { ...DEFAULT_PLATFORM_SETTINGS, ...parsed.platformSettings }
+            : DEFAULT_PLATFORM_SETTINGS,
+          banners: Array.isArray(parsed.banners) ? parsed.banners : [],
+          depositRequests: Array.isArray(parsed.depositRequests) ? parsed.depositRequests : [],
+          withdrawRequests: Array.isArray(parsed.withdrawRequests) ? parsed.withdrawRequests : [],
+          activeInvestments: Array.isArray(parsed.activeInvestments) ? parsed.activeInvestments : [],
+          dailyClaims: Array.isArray(parsed.dailyClaims) ? parsed.dailyClaims : [],
+          transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
+          notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
+          referrals: Array.isArray(parsed.referrals) ? parsed.referrals : [],
+          tickets: Array.isArray(parsed.tickets) ? parsed.tickets : [],
+        };
+      }
+    }
+  } catch {
+    // ignore corrupt user cache
+  }
+
+  return {
+    ...EMPTY_STATE,
+    plans: cachedPlans,
+  };
+}
+
+function clearFastUserCache() {
+  try {
+    localStorage.removeItem(FAST_USER_CACHE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 const AppContext = createContext<AppContextValue | undefined>(undefined);
 
@@ -221,7 +287,7 @@ function mapFirebaseAuthError(err: unknown): string {
 function mapFirestoreActionError(err: unknown, fallback: string): string {
   const code = (err as { code?: string })?.code || '';
   if (code === 'permission-denied') {
-    return 'Permission denied by security rules. Please verify your details or check if this transaction ID was already submitted.';
+    return `${fallback} (Access denied by security rules — please verify your details or try again.)`;
   }
   if (code === 'unavailable' || code === 'deadline-exceeded') {
     return 'Network timeout while reaching Firebase. Please check your connection and try again.';
@@ -259,7 +325,7 @@ async function ensureUserProvisioned(
   const cleanRefCode = overrides?.referralCodeInput?.trim().toUpperCase().slice(0, 40) || '';
 
   let validReferrer: { ownerUid: string; code: string } | null = null;
-  let configuredBonus = 50;
+  let configuredBonus = 100;
   let referralEnabled = true;
 
   try {
@@ -351,12 +417,21 @@ async function ensureUserProvisioned(
 }
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const [state, setState] = useState<AppState>(EMPTY_STATE);
+  const [state, setState] = useState<AppState>(() => loadInitialAppState());
   const [activeTab, setActiveTab] = useState<NavTab>('home');
   const [authView, setAuthView] = useState<AuthView>('login');
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const provisionAttemptedRef = useRef<Set<string>>(new Set());
+  const [serverOffsetMs, setServerOffsetMs] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('tki_srv_offset') || '0');
+      return Number.isFinite(saved) ? saved : 0;
+    } catch {
+      return 0;
+    }
+  });
 
   const openAuthModal = (view: AuthView = 'login') => {
     setAuthView(view);
@@ -384,36 +459,111 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setToast({ message, type });
   };
 
-  // Auth Readiness Gate
+  // Persist public plans catalog immediately when updated
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (user) => {
+    try {
+      localStorage.setItem(FAST_PUBLIC_CACHE_KEY, JSON.stringify({ plans: state.plans }));
+    } catch {
+      // ignore quota errors
+    }
+  }, [state.plans]);
+
+  // Auth Readiness Gate (non-blocking: immediately unlocks live listeners without sequential getDoc)
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
       if (!user) {
+        clearFastUserCache();
         setFirebaseUser(null);
-        setState({ ...EMPTY_STATE, authReady: true, isAuthenticated: false });
+        setState((prev) => ({
+          ...EMPTY_STATE,
+          plans: prev.plans,
+          authReady: true,
+          isAuthenticated: false,
+        }));
         return;
       }
-      try {
-        await ensureUserProvisioned(user);
-      } catch (err) {
-        console.error('User provisioning error:', err);
-      }
+
       setFirebaseUser(user);
-      setState((prev) => ({
-        ...prev,
-        authReady: true,
-        isAuthenticated: true,
-        profile: {
-          ...prev.profile,
-          uid: user.uid,
-          email: user.email || prev.profile.email,
-          emailVerified: user.emailVerified,
-        },
-      }));
+      setState((prev) => {
+        const sameCachedUser = prev.profile.uid === user.uid;
+        const base = sameCachedUser
+          ? prev
+          : {
+              ...EMPTY_STATE,
+              plans: prev.plans,
+            };
+        return {
+          ...base,
+          authReady: true,
+          isAuthenticated: true,
+          profile: {
+            ...base.profile,
+            uid: user.uid,
+            email: user.email || base.profile.email,
+            emailVerified: user.emailVerified,
+          },
+        };
+      });
     });
     return unsub;
   }, []);
 
   const uid = firebaseUser?.uid || '';
+
+  // Persist compact user state snapshot for instant 0ms hydration on reload
+  useEffect(() => {
+    if (!uid || !state.isAuthenticated || state.profile.uid !== uid) return;
+    const timer = window.setTimeout(() => {
+      try {
+        const compactDeposits = state.depositRequests.slice(0, 20).map((d) => ({
+          ...d,
+          screenshotDataUrl: '',
+        }));
+        localStorage.setItem(
+          FAST_USER_CACHE_KEY,
+          JSON.stringify({
+            uid,
+            profile: state.profile,
+            walletBalance: state.walletBalance,
+            totalEarnings: state.totalEarnings,
+            referralBonusTotal: state.referralBonusTotal,
+            plans: state.plans,
+            platformSettings: state.platformSettings,
+            banners: state.banners,
+            depositRequests: compactDeposits,
+            withdrawRequests: state.withdrawRequests.slice(0, 20),
+            activeInvestments: state.activeInvestments.slice(0, 30),
+            dailyClaims: state.dailyClaims.slice(0, 40),
+            transactions: state.transactions.slice(0, 30),
+            notifications: state.notifications.slice(0, 25),
+            referrals: state.referrals.slice(0, 25),
+            tickets: state.tickets.slice(0, 15),
+          })
+        );
+      } catch {
+        // ignore storage quota errors
+      }
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [
+    uid,
+    state.isAuthenticated,
+    state.profile,
+    state.walletBalance,
+    state.totalEarnings,
+    state.referralBonusTotal,
+    state.plans,
+    state.platformSettings,
+    state.banners,
+    state.depositRequests,
+    state.withdrawRequests,
+    state.activeInvestments,
+    state.dailyClaims,
+    state.transactions,
+    state.notifications,
+    state.referrals,
+    state.tickets,
+  ]);
 
   // Public Dynamic Investment Plans Catalog (live for visitors & signed-in members)
   useEffect(() => {
@@ -467,12 +617,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     const unsubs: (() => void)[] = [];
 
-    // 1. User Profile & Wallet Balance
+    // 1. User Profile & Wallet Balance (auto-provisions only if server confirms doc does not exist)
     unsubs.push(
       onSnapshot(
         doc(db, 'users', uid),
+        { includeMetadataChanges: true },
         (snap) => {
-          if (!snap.exists()) return;
+          if (!snap.exists()) {
+            if (!snap.metadata.fromCache && auth.currentUser?.uid === uid && !provisionAttemptedRef.current.has(uid)) {
+              provisionAttemptedRef.current.add(uid);
+              void ensureUserProvisioned(auth.currentUser).catch((err) =>
+                console.error('User provisioning error:', err)
+              );
+            }
+            return;
+          }
           const d = snap.data();
           setState((prev) => ({
             ...prev,
@@ -484,7 +643,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               role: d.role,
               verified: Boolean(d.verified),
               blocked: Boolean(d.blocked),
-              emailVerified: Boolean(firebaseUser?.emailVerified),
+              emailVerified: Boolean(auth.currentUser?.emailVerified),
               phone: d.phone || '',
               email: d.email || '',
               avatar: d.avatar || '/assets/crops/avatar.png',
@@ -636,6 +795,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 progressPercent: Number(d.progressPercent),
                 status: d.status,
                 image: d.image,
+                lastClaimId: d.lastClaimId,
+                lastClaimAtMs: d.lastClaimAt ? toMillis(d.lastClaimAt) : undefined,
                 createdAtMs: toMillis(d.createdAt),
               };
             })
@@ -660,7 +821,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
                 investmentId: d.investmentId,
                 planId: d.planId,
                 planTitle: d.planTitle,
-                claimDay: Number(d.claimDay),
+                claimDay: typeof d.claimDay === 'number' ? d.claimDay : undefined,
                 claimDate: d.claimDate,
                 amount: Number(d.amount),
                 createdAtMs: toMillis(d.createdAt),
@@ -817,14 +978,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       unsubs.forEach((fn) => fn());
       msgUnsubs.forEach((fn) => fn());
     };
-  }, [state.authReady, uid, firebaseUser?.emailVerified]);
+  }, [state.authReady, uid]);
 
   const checkIsAdminUser = async (user: User): Promise<boolean> => {
+    const normalized = (user.email || '').trim().toLowerCase();
+    if (
+      user.emailVerified &&
+      (normalized === 'support.rjworld@gmail.com' || normalized === 'frofficialbd1@gmail.com')
+    ) {
+      return true;
+    }
     try {
       await getDocFromServer(doc(db, 'admins', user.uid));
       return true;
     } catch {
-      const normalized = (user.email || '').trim().toLowerCase();
       return normalized === 'support.rjworld@gmail.com' || normalized === 'frofficialbd1@gmail.com';
     }
   };
@@ -915,6 +1082,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   };
 
   const logout = async (view: AuthView = 'login') => {
+    clearFastUserCache();
     setAuthView(view);
     setAuthModalOpen(false);
     setActiveTab('home');
@@ -1091,10 +1259,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const ref = `TKI-WDR-${Math.floor(10000 + Math.random() * 89999)}`;
 
     try {
-      const [userSnap, wdrSnap] = await Promise.all([
+      const [userSnap, wdrSnap, refSnap] = await Promise.all([
         getDocFromServer(doc(db, 'users', uid)),
         getDocs(query(collection(db, 'withdrawRequests'), where('userId', '==', uid), limit(50))),
+        getDocs(query(collection(db, 'referrals'), where('referrerUid', '==', uid), limit(1))),
       ]);
+
+      const qualifyingReferralId = refSnap.docs[0]?.id || state.referrals[0]?.id || '';
+      if (!qualifyingReferralId) {
+        return {
+          ok: false,
+          message:
+            'উইড্র করতে হলে অন্তত ১টি রেফারেল থাকতে হবে। অনুগ্রহ করে আপনার রেফারেল কোড শেয়ার করে ১ জন বন্ধুকে জয়েন করান।',
+        };
+      }
 
       if (!userSnap.exists()) {
         return { ok: false, message: 'Account profile not found.' };
@@ -1126,6 +1304,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         userName: String(userData.name || state.profile.name).slice(0, 80),
         paymentMethod: method,
         accountNumber: cleanAcct,
+        qualifyingReferralId,
         ...(method === 'Bank Transfer'
           ? {
               bankName: (bankName || '').trim().slice(0, 80),
@@ -1314,13 +1493,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const isInvestmentClaimedToday = (inv: ActiveInvestment): boolean => {
+    if (inv.status !== 'Active') return false;
+    const approxServerNow = Date.now() + serverOffsetMs;
+    if (inv.lastClaimAtMs && isSameBdtDay(inv.lastClaimAtMs, approxServerNow)) {
+      return true;
+    }
+    return state.dailyClaims.some(
+      (c) => c.investmentId === inv.id && isSameBdtDay(c.createdAtMs, approxServerNow)
+    );
+  };
+
   const claimDailyIncome = async (investmentId?: string): Promise<ActionResult> => {
     if (!uid) return { ok: false, message: 'Please sign in first.' };
     if (state.profile.blocked) {
       return { ok: false, message: 'Your account is currently blocked by an administrator.' };
     }
     if (inFlightRef.current.dailyClaim) {
-      return { ok: false, message: 'Daily income claim is already in progress. Please wait.' };
+      return { ok: false, message: 'Daily reward claim is already in progress. Please wait.' };
     }
 
     const activeList = investmentId
@@ -1331,14 +1521,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, message: 'You have no active plans available to claim today.' };
     }
 
-    const { claimDay, claimDate } = getBdtTodayInfo();
-    const claimedIds = new Set(state.dailyClaims.map((c) => c.id));
+    const approxServerNow = Date.now() + serverOffsetMs;
+    const { claimDate } = getBdtTodayInfo(approxServerNow);
     const pendingList = activeList.filter(
-      (inv) => !claimedIds.has(`${uid}_${inv.id}_${claimDay}`) && getInvestmentDailyClaimAmount(inv) > 0
+      (inv) => !isInvestmentClaimedToday(inv) && getInvestmentDailyClaimAmount(inv) > 0
     );
 
     if (pendingList.length === 0) {
-      return { ok: false, message: "Today's income has already been claimed for your active plans." };
+      return { ok: false, message: "Today's reward has already been claimed for your active plans." };
     }
 
     inFlightRef.current.dailyClaim = true;
@@ -1346,10 +1536,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     let claimedCount = 0;
     let latestBalance = state.walletBalance;
     let lastPlanTitle = '';
+    let lastClaimedInvId = '';
 
     try {
       for (const inv of pendingList) {
-        const claimId = `${uid}_${inv.id}_${claimDay}`;
+        const claimId = makeId('clm');
         const txId = makeId('tx');
         const notifId = makeId('notif');
         const ref = `TKI-DAY-${Math.floor(10000 + Math.random() * 89999)}`;
@@ -1359,10 +1550,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           const invRef = doc(db, 'investments', inv.id);
           const claimRef = doc(db, 'dailyClaims', claimId);
 
-          const [userSnap, invSnap, claimSnap] = await Promise.all([
+          const [userSnap, invSnap] = await Promise.all([
             tx.get(userRef),
             tx.get(invRef),
-            tx.get(claimRef),
           ]);
 
           if (!userSnap.exists()) {
@@ -1375,7 +1565,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           if (!invSnap.exists()) return null;
           const invData = invSnap.data();
           if (invData.status !== 'Active') return null;
-          if (claimSnap.exists()) return null;
 
           const claimAmount = getInvestmentDailyClaimAmount({
             investAmount: Number(invData.investAmount || inv.investAmount),
@@ -1391,13 +1580,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           const newEarnings = Math.round((freshEarnings + claimAmount) * 100) / 100;
           const safePlanTitle = String(invData.planTitle || inv.planTitle).slice(0, 80);
 
+          tx.update(invRef, {
+            lastClaimId: claimId,
+            lastClaimAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+
           tx.set(claimRef, {
             id: claimId,
             userId: uid,
             investmentId: inv.id,
             planId: String(invData.planId || inv.planId),
             planTitle: safePlanTitle,
-            claimDay,
             claimDate,
             amount: claimAmount,
             createdAt: serverTimestamp(),
@@ -1444,12 +1638,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           totalCredited = Math.round((totalCredited + txResult.claimAmount) * 100) / 100;
           latestBalance = txResult.newBalance;
           lastPlanTitle = txResult.safePlanTitle;
+          lastClaimedInvId = inv.id;
           claimedCount += 1;
         }
       }
 
       if (claimedCount === 0) {
         return { ok: false, message: "Today's reward has already been claimed." };
+      }
+
+      // Sync exact server timestamp offset so UI matches Firestore server BDT calendar day
+      if (lastClaimedInvId) {
+        try {
+          const freshInvSnap = await getDocFromServer(doc(db, 'investments', lastClaimedInvId));
+          const srvTs = freshInvSnap.data()?.lastClaimAt;
+          if (srvTs instanceof Timestamp) {
+            const nextOffset = srvTs.toMillis() - Date.now();
+            setServerOffsetMs(nextOffset);
+            try {
+              localStorage.setItem('tki_srv_offset', String(nextOffset));
+            } catch {
+              // ignore storage errors
+            }
+          }
+        } catch {
+          // non-fatal
+        }
       }
 
       const claimedPlanLabel =
@@ -1468,6 +1682,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       };
     } catch (err) {
       logMutationDiagnostic(err, OperationType.WRITE, 'dailyClaims');
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'permission-denied') {
+        return {
+          ok: false,
+          message: "Unable to claim today's reward. This plan may already be claimed today or its cycle is inactive.",
+        };
+      }
       return { ok: false, message: mapFirestoreActionError(err, "Failed to claim today's reward.") };
     } finally {
       inFlightRef.current.dailyClaim = false;
@@ -1638,6 +1859,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         submitWithdrawRequest,
         investInPlan,
         claimDailyIncome,
+        isInvestmentClaimedToday,
         markNotificationRead,
         markAllNotificationsRead,
         createSupportTicket,

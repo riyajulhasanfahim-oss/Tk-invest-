@@ -13,6 +13,7 @@ import {
   Sparkles,
   Trash2,
   TrendingUp,
+  Users,
   Wallet,
   X,
 } from 'lucide-react';
@@ -142,6 +143,7 @@ export function ActionModals({ modal, onClose, onOpenModal }: ActionModalsProps)
     submitWithdrawRequest,
     investInPlan,
     claimDailyIncome,
+    isInvestmentClaimedToday,
     showToast,
     setActiveTab,
   } = useApp();
@@ -473,10 +475,17 @@ export function ActionModals({ modal, onClose, onOpenModal }: ActionModalsProps)
         .reduce((sum, w) => sum + w.amount, 0);
       const availableForWithdraw = Math.max(0, state.walletBalance - pendingWithdrawTotal);
       const minWdr = Math.max(200, settings.minWithdrawAmount || 200);
+      const referralCount = state.referrals.length;
+      const hasReferral = referralCount >= 1;
+      const refBonus = Number(settings.referralBonusAmount ?? 100);
 
       const handleWithdraw = async (e: React.FormEvent) => {
         e.preventDefault();
         setErrorMsg('');
+        if (!hasReferral) {
+          setErrorMsg('উইড্র করতে হলে অন্তত ১টি রেফারেল থাকতে হবে।');
+          return;
+        }
         setSubmitting(true);
         const res = await submitWithdrawRequest({
           amount: Number(amountInput),
@@ -521,6 +530,41 @@ export function ActionModals({ modal, onClose, onOpenModal }: ActionModalsProps)
                 Withdraw Max
               </button>
             </div>
+
+            {!hasReferral ? (
+              <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 space-y-2">
+                <div className="flex items-start gap-2.5">
+                  <Users className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="text-xs font-extrabold text-amber-950">
+                      উইড্র করতে ১টি রেফারেল প্রয়োজন (1 Referral Required)
+                    </p>
+                    <p className="text-[11px] text-amber-900 leading-relaxed">
+                      উইড্র অপশন চালু করতে আপনার রেফারেল কোড দিয়ে কমপক্ষে ১ জন বন্ধুকে জয়েন করাতে হবে। প্রতিটি রেফারেলে ৳{refBonus.toLocaleString()} বোনাস পাবেন।
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    setActiveTab('referral');
+                  }}
+                  className="w-full py-2 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition-colors flex items-center justify-center gap-1.5"
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>Go to Refer &amp; Earn (৳{refBonus.toLocaleString()} Bonus)</span>
+                </button>
+              </div>
+            ) : (
+              <div className="px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200/80 flex items-center justify-between text-xs text-emerald-800">
+                <span className="inline-flex items-center gap-1.5 font-semibold">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                  Referral Requirement Met
+                </span>
+                <span className="font-bold tabular-nums">{referralCount} Referral{referralCount === 1 ? '' : 's'}</span>
+              </div>
+            )}
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-2">Receive Via</label>
@@ -616,11 +660,13 @@ export function ActionModals({ modal, onClose, onOpenModal }: ActionModalsProps)
 
             <button
               type="submit"
-              disabled={submitting || availableForWithdraw < minWdr}
+              disabled={submitting || !hasReferral || availableForWithdraw < minWdr}
               className="w-full py-3 rounded-xl bg-gradient-to-r from-[#0ea5e9] to-[#0284c7] disabled:opacity-60 text-white font-display font-bold text-sm shadow-md hover:brightness-105 active:scale-[0.99] transition-all flex items-center justify-center gap-2"
             >
               {submitting ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
+              ) : !hasReferral ? (
+                <span>1 Referral Required to Withdraw</span>
               ) : (
                 <>
                   <span>Request Withdraw ৳{Number(amountInput || 0).toLocaleString()}</span>
@@ -1104,14 +1150,12 @@ export function ActionModals({ modal, onClose, onOpenModal }: ActionModalsProps)
     }
 
     if (modal.kind === 'myEarnings') {
-      const { claimDay, claimDate } = getBdtTodayInfo();
-      const claimedKeys = new Set(state.dailyClaims.map((c) => c.id));
+      const { claimDate } = getBdtTodayInfo();
       const activeList = state.activeInvestments.filter((i) => i.status === 'Active');
 
       const activeDetails = activeList.map((inv) => {
         const dailyAmount = getInvestmentDailyClaimAmount(inv);
-        const claimId = `${state.profile.uid}_${inv.id}_${claimDay}`;
-        const claimedToday = claimedKeys.has(claimId);
+        const claimedToday = isInvestmentClaimedToday(inv);
         return { inv, dailyAmount, claimedToday };
       });
 

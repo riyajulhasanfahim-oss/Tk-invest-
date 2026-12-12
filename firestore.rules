@@ -46,6 +46,19 @@ service cloud.firestore {
             || get(/databases/$(database)/documents/users/$(uid)).data.blocked == false);
     }
 
+    function isNewerBdtDay(prevTs, nowTs) {
+      return (nowTs + duration.value(6, 'h')).year() > (prevTs + duration.value(6, 'h')).year()
+        || (
+          (nowTs + duration.value(6, 'h')).year() == (prevTs + duration.value(6, 'h')).year()
+          && (nowTs + duration.value(6, 'h')).month() > (prevTs + duration.value(6, 'h')).month()
+        )
+        || (
+          (nowTs + duration.value(6, 'h')).year() == (prevTs + duration.value(6, 'h')).year()
+          && (nowTs + duration.value(6, 'h')).month() == (prevTs + duration.value(6, 'h')).month()
+          && (nowTs + duration.value(6, 'h')).day() > (prevTs + duration.value(6, 'h')).day()
+        );
+    }
+
     // 3. Entity Validation Blueprints (synchronized with firebase-blueprint.json)
     function isValidUserProfile(data) {
       return data.keys().hasAll([
@@ -141,7 +154,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'userId', 'memberId', 'userName', 'paymentMethod', 'accountNumber',
           'bankName', 'accountHolderName', 'branchOrRouting',
-          'payoutReference', 'adminNote', 'reviewedBy',
+          'payoutReference', 'adminNote', 'reviewedBy', 'qualifyingReferralId',
           'amount', 'status', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
@@ -156,6 +169,7 @@ service cloud.firestore {
         && (!('payoutReference' in data) || (data.payoutReference is string && data.payoutReference.size() <= 80))
         && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 240))
         && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 120))
+        && (!('qualifyingReferralId' in data) || isValidId(data.qualifyingReferralId))
         && data.amount is number && data.amount >= 200 && data.amount <= 500000
         && data.status in ['Pending', 'Approved', 'Rejected']
         && data.createdAt is timestamp
@@ -234,7 +248,7 @@ service cloud.firestore {
           'id', 'userId', 'planId', 'planTitle', 'investAmount', 'estimatedReturnMin',
           'estimatedReturnMax', 'durationDays', 'managementFeePercent', 'termsAccepted',
           'startDate', 'maturityDate', 'progressPercent', 'status', 'image',
-          'createdAt', 'updatedAt'
+          'lastClaimId', 'lastClaimAt', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.userId)
@@ -251,6 +265,8 @@ service cloud.firestore {
         && data.progressPercent is number && data.progressPercent >= 0 && data.progressPercent <= 100
         && data.status in ['Active', 'Matured', 'Redeemed']
         && data.image is string && data.image.size() >= 1 && data.image.size() <= 200
+        && (!('lastClaimId' in data) || isValidId(data.lastClaimId))
+        && (!('lastClaimAt' in data) || data.lastClaimAt is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -411,18 +427,17 @@ service cloud.firestore {
 
     function isValidDailyClaim(data) {
       return data.keys().hasAll([
-          'id', 'userId', 'investmentId', 'planId', 'planTitle', 'claimDay', 'claimDate', 'amount', 'createdAt'
+          'id', 'userId', 'investmentId', 'planId', 'planTitle', 'claimDate', 'amount', 'createdAt'
         ])
         && data.keys().hasOnly([
-          'id', 'userId', 'investmentId', 'planId', 'planTitle', 'claimDay', 'claimDate', 'amount', 'createdAt'
+          'id', 'userId', 'investmentId', 'planId', 'planTitle', 'claimDate', 'amount', 'createdAt'
         ])
         && isValidId(data.id)
         && isValidId(data.userId)
         && isValidId(data.investmentId)
         && isValidId(data.planId)
         && data.planTitle is string && data.planTitle.size() >= 2 && data.planTitle.size() <= 80
-        && data.claimDay is int && data.claimDay >= 19000 && data.claimDay <= 100000
-        && data.claimDate is string && data.claimDate.size() == 10 && data.claimDate.matches('^20[0-9]{2}-[0-9]{2}-[0-9]{2}$')
+        && data.claimDate is string && data.claimDate.size() >= 4 && data.claimDate.size() <= 32
         && data.amount is number && data.amount > 0 && data.amount <= 500000
         && data.createdAt is timestamp;
     }
@@ -489,7 +504,8 @@ service cloud.firestore {
                 && incoming().walletBalance >= 0
                 && existsAfter(/databases/$(database)/documents/investments/$(incoming().lastInvestmentId))
                 && getAfter(/databases/$(database)/documents/investments/$(incoming().lastInvestmentId)).data.userId == userId
-                && getAfter(/databases/$(database)/documents/investments/$(incoming().lastInvestmentId)).data.investAmount == (existing().walletBalance - incoming().walletBalance)
+                && (existing().walletBalance - incoming().walletBalance) >= (getAfter(/databases/$(database)/documents/investments/$(incoming().lastInvestmentId)).data.investAmount - 0.005)
+                && (existing().walletBalance - incoming().walletBalance) <= (getAfter(/databases/$(database)/documents/investments/$(incoming().lastInvestmentId)).data.investAmount + 0.005)
               )
               ||
               // Action 3: Atomic daily income credit strictly matching a newly created dailyClaims lock
@@ -582,6 +598,11 @@ service cloud.firestore {
         && incoming().status == 'Pending'
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
+        && 'qualifyingReferralId' in incoming()
+        && isValidId(incoming().qualifyingReferralId)
+        && exists(/databases/$(database)/documents/referrals/$(incoming().qualifyingReferralId))
+        && get(/databases/$(database)/documents/referrals/$(incoming().qualifyingReferralId)).data.referrerUid == request.auth.uid
+        && get(/databases/$(database)/documents/referrals/$(incoming().qualifyingReferralId)).data.referredUid != request.auth.uid
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.walletBalance >= incoming().amount;
       allow update: if isValidId(requestId)
         && isAdmin()
@@ -630,16 +651,44 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.walletBalance >= incoming().investAmount
         && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.lastInvestmentId == investmentId
-        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.walletBalance == (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.walletBalance - incoming().investAmount);
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.walletBalance >= (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.walletBalance - incoming().investAmount - 0.005)
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.walletBalance <= (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.walletBalance - incoming().investAmount + 0.005);
       allow update: if isValidId(investmentId)
-        && isAdmin()
         && isValidInvestment(incoming())
-        && existing().status != 'Redeemed'
         && incoming().userId == existing().userId
         && incoming().investAmount == existing().investAmount
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'progressPercent', 'updatedAt']);
+        && (
+          (
+            isAdmin()
+            && existing().status != 'Redeemed'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'progressPercent', 'updatedAt'])
+          )
+          ||
+          (
+            isSignedIn()
+            && isNotBlocked(request.auth.uid)
+            && existing().userId == request.auth.uid
+            && existing().status == 'Active'
+            && incoming().planId == existing().planId
+            && incoming().estimatedReturnMin == existing().estimatedReturnMin
+            && incoming().estimatedReturnMax == existing().estimatedReturnMax
+            && incoming().durationDays == existing().durationDays
+            && incoming().status == existing().status
+            && incoming().lastClaimAt == request.time
+            && 'lastClaimId' in incoming()
+            && isValidId(incoming().lastClaimId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['lastClaimId', 'lastClaimAt', 'updatedAt'])
+            && (
+              !('lastClaimAt' in existing())
+              || isNewerBdtDay(existing().lastClaimAt, request.time)
+            )
+            && existsAfter(/databases/$(database)/documents/dailyClaims/$(incoming().lastClaimId))
+            && getAfter(/databases/$(database)/documents/dailyClaims/$(incoming().lastClaimId)).data.investmentId == investmentId
+            && getAfter(/databases/$(database)/documents/dailyClaims/$(incoming().lastClaimId)).data.userId == request.auth.uid
+          )
+        );
       allow delete: if false;
     }
 
@@ -691,7 +740,8 @@ service cloud.firestore {
                 && incoming().status == 'Completed'
                 && existsAfter(/databases/$(database)/documents/dailyClaims/$(incoming().relatedDocId))
                 && getAfter(/databases/$(database)/documents/dailyClaims/$(incoming().relatedDocId)).data.userId == request.auth.uid
-                && getAfter(/databases/$(database)/documents/dailyClaims/$(incoming().relatedDocId)).data.amount == incoming().amount
+                && getAfter(/databases/$(database)/documents/dailyClaims/$(incoming().relatedDocId)).data.amount >= (incoming().amount - 0.005)
+                && getAfter(/databases/$(database)/documents/dailyClaims/$(incoming().relatedDocId)).data.amount <= (incoming().amount + 0.005)
               )
             )
           )
@@ -860,7 +910,7 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Daily Earning Claim Locks (1 claim per active investment per BDT calendar day)
+    // Daily Earning Claim Locks (1 claim per active investment per server BDT calendar day)
     match /dailyClaims/{claimId} {
       allow get: if isValidId(claimId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
@@ -870,15 +920,14 @@ service cloud.firestore {
         && isValidDailyClaim(incoming())
         && incoming().id == claimId
         && incoming().userId == request.auth.uid
-        && claimId == (request.auth.uid + '_' + incoming().investmentId + '_' + string(incoming().claimDay))
         && incoming().createdAt == request.time
-        && (incoming().claimDay * 86400000 - 21600000) <= request.time.toMillis()
-        && request.time.toMillis() < ((incoming().claimDay + 1) * 86400000 - 21600000)
         && exists(/databases/$(database)/documents/investments/$(incoming().investmentId))
         && get(/databases/$(database)/documents/investments/$(incoming().investmentId)).data.userId == request.auth.uid
         && get(/databases/$(database)/documents/investments/$(incoming().investmentId)).data.status == 'Active'
         && get(/databases/$(database)/documents/investments/$(incoming().investmentId)).data.estimatedReturnMax > get(/databases/$(database)/documents/investments/$(incoming().investmentId)).data.investAmount
         && incoming().amount <= (((get(/databases/$(database)/documents/investments/$(incoming().investmentId)).data.estimatedReturnMax - get(/databases/$(database)/documents/investments/$(incoming().investmentId)).data.investAmount) / get(/databases/$(database)/documents/investments/$(incoming().investmentId)).data.durationDays) + 0.01)
+        && getAfter(/databases/$(database)/documents/investments/$(incoming().investmentId)).data.lastClaimId == claimId
+        && getAfter(/databases/$(database)/documents/investments/$(incoming().investmentId)).data.lastClaimAt == request.time
         && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.lastClaimId == claimId
         && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.walletBalance >= (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.walletBalance + incoming().amount - 0.005)
         && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.walletBalance <= (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.walletBalance + incoming().amount + 0.005);

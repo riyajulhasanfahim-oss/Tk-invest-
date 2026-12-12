@@ -90,13 +90,13 @@ function AppShell({ onOpenAdmin }: { onOpenAdmin: () => void }) {
         />
 
         <main className="flex-1 w-full max-w-5xl mx-auto px-2.5 sm:px-5 pt-0.5 sm:pt-1 pb-3">
-          <AnimatePresence mode="wait">
+          <AnimatePresence initial={false} mode="wait">
             <motion.div
               key={currentTab}
-              initial={{ opacity: 0, y: 6 }}
+              initial={{ opacity: 0, y: 4 }}
               animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -6 }}
-              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.1, ease: [0.16, 1, 0.3, 1] }}
             >
               {currentTab === 'home' && <HomeView onOpenModal={handleOpenModal} />}
               {currentTab === 'transaction' && <TransactionView />}

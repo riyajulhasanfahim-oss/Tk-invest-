@@ -11,7 +11,7 @@ export function ReferralView() {
       ? `${window.location.origin}/?ref=${state.profile.referralCode}`
       : `https://tkinvest.bd/?ref=${state.profile.referralCode}`;
 
-  const bonusAmount = Number(state.platformSettings.referralBonusAmount ?? 50);
+  const bonusAmount = Number(state.platformSettings.referralBonusAmount ?? 100);
   const referralEnabled = state.platformSettings.referralEnabled !== false;
   const pendingBonusCount = state.referrals.filter((r) => r.status !== 'Credited').length;
 
@@ -135,7 +135,7 @@ export function ReferralView() {
                 3
               </span>
               <span>
-                Once verified and approved by the system, a ৳{bonusAmount.toLocaleString()} bonus is credited directly to your wallet.
+                Once verified and approved by the system, a ৳{bonusAmount.toLocaleString()} bonus is credited directly to your wallet. At least 1 referral unlocks withdrawals.
               </span>
             </li>
           </ol>

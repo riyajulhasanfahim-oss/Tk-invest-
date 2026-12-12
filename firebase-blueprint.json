@@ -130,6 +130,7 @@
         "payoutReference": { "type": "string", "minLength": 0, "maxLength": 80 },
         "adminNote": { "type": "string", "minLength": 0, "maxLength": 240 },
         "reviewedBy": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "qualifyingReferralId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "amount": { "type": "number" },
         "status": { "type": "string", "enum": ["Pending", "Approved", "Rejected"] },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -216,6 +217,8 @@
         "progressPercent": { "type": "number" },
         "status": { "type": "string", "enum": ["Active", "Matured", "Redeemed"] },
         "image": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "lastClaimId": { "type": "string", "minLength": 0, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]*$" },
+        "lastClaimAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -433,7 +436,7 @@
     },
     "DailyClaim": {
       "title": "DailyClaim",
-      "description": "Immutable daily earning claim lock ensuring at most one wallet credit per active investment per BDT calendar day.",
+      "description": "Immutable daily earning claim record atomically paired with investment lastClaimAt and wallet credit.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -441,8 +444,7 @@
         "investmentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "planId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "planTitle": { "type": "string", "minLength": 2, "maxLength": 80 },
-        "claimDay": { "type": "integer" },
-        "claimDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^20[0-9]{2}-[0-9]{2}-[0-9]{2}$" },
+        "claimDate": { "type": "string", "minLength": 4, "maxLength": 32 },
         "amount": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -452,7 +454,6 @@
         "investmentId",
         "planId",
         "planTitle",
-        "claimDay",
         "claimDate",
         "amount",
         "createdAt"
